@@ -31,14 +31,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          cd dist
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            zip -r ../ShopifyMonitor-Windows.zip . 2>/dev/null || powershell -Command "Compress-Archive -Path * -DestinationPath ../ShopifyMonitor-Windows.zip -Force"
-            ASSET=../ShopifyMonitor-Windows.zip
+            ASSET="$PWD/ShopifyMonitor-Windows.zip"
+            (cd dist && zip -r "$ASSET" . 2>/dev/null) || powershell -Command "Compress-Archive -Path dist/* -DestinationPath ShopifyMonitor-Windows.zip -Force"
           else
-            zip -r ../ShopifyMonitor-macOS.zip .
-            ASSET=../ShopifyMonitor-macOS.zip
+            ASSET="$PWD/ShopifyMonitor-macOS.zip"
+            (cd dist && zip -r "$ASSET" .)
           fi
-          cd ..
           gh release create desktop-v1 --title "Shopify Monitor 桌面程式" --notes "SKYLRK 補貨監測桌面程式：下載對應系統的 zip，解壓後執行。第一次開啟後在設定裡貼上自己的 Discord Webhook 網址即可使用。" 2>/dev/null || true
           gh release upload desktop-v1 "$ASSET" --clobber
