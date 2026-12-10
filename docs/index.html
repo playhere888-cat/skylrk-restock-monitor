@@ -76,7 +76,7 @@ async function load() {
     // Try live titles/variants from the store; fall back to bot state.
     const live = {};
     await Promise.all(targets.map(async t => {
-      try { live[t.handle] = await getJSON(`https://${STORE}/products/${t.handle}.js`); } catch (e) { /* CORS/offline: use state */ }
+      try { live[t.handle] = await getJSON(`https://${STORE}/products/${t.handle}.js?currency=${encodeURIComponent(config.currency || "USD")}`); } catch (e) { /* CORS/offline: use state */ }
     }));
 
     let latest = "";
