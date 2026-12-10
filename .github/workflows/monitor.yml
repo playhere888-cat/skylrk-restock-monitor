@@ -1,0 +1,41 @@
+name: SKYLRK restock monitor
+
+on:
+  schedule:
+    # GitHub Actions minimum interval is 5 minutes, and runs can be delayed.
+    # For 30-60s checks like the desktop app, run monitor.py --watch on your
+    # own machine / VPS instead.
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write   # needed to commit state.json back (dedupe alerts)
+
+concurrency:
+  group: skylrk-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check stock
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 monitor.py
+
+      - name: Save state (avoid duplicate alerts)
+        run: |
+          git add state.json
+          if ! git diff --cached --quiet; then
+            git config user.name "restock-monitor"
+            git config user.email "restock-monitor@users.noreply.github.com"
+            git commit -m "Update stock state"
+            git push
+          fi
