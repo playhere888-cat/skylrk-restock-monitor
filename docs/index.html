@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2d3d">
+<title>SKYLRK 補貨監測</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI","PingFang TC","Microsoft JhengHei",sans-serif; background:#8fa8c8; color:#14202e; }
+  header { background:#1f2d3d; color:#fff; padding:14px 16px 10px; position:sticky; top:0; z-index:5; }
+  header h1 { margin:0; font-size:20px; }
+  .sub { color:#9fd8b4; font-size:13px; margin-top:4px; }
+  .sub .dot { color:#7dff9a; }
+  .toolbar { display:flex; gap:8px; padding:10px 12px; flex-wrap:wrap; }
+  .toolbar input[type=search] { flex:1; min-width:140px; padding:9px 12px; border:0; border-radius:10px; font-size:15px; }
+  .chip { border:0; border-radius:999px; padding:9px 14px; font-size:14px; background:#fff; cursor:pointer; }
+  .chip.on { background:#1f2d3d; color:#fff; }
+  main { padding:4px 12px 28px; max-width:760px; margin:0 auto; }
+  .card { background:#fff; border-radius:14px; padding:12px 14px; margin:10px 0; box-shadow:0 1px 4px rgba(0,0,0,.18); }
+  .card h2 { margin:0 0 4px; font-size:16px; }
+  .card h2 a { color:#1a4f9c; text-decoration:none; }
+  .meta { font-size:13px; color:#555; margin-bottom:8px; }
+  .variants { display:flex; flex-wrap:wrap; gap:6px; }
+  .v { font-size:13px; border-radius:999px; padding:5px 10px; background:#f0f0f0; color:#888; }
+  .v.in { background:#e2f6e8; color:#0a7d2c; font-weight:600; }
+  .v a { color:inherit; text-decoration:none; }
+  .actions { margin-top:10px; display:flex; gap:8px; }
+  .btn { flex:1; text-align:center; text-decoration:none; padding:10px; border-radius:10px; font-size:15px; background:#1f2d3d; color:#fff; }
+  .btn.buy { background:#2ecc71; }
+  .btn.disabled { background:#ccc; pointer-events:none; }
+  .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
+  .err { background:#ffe9e9; color:#900; border-radius:10px; padding:10px 12px; margin:10px 0; font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🐱 Shopify Monitor</h1>
+  <div class="sub"><span class="dot">●</span> 監測中　資料時間 <span id="updated">載入中…</span></div>
+</header>
+<div class="toolbar">
+  <input type="search" id="q" placeholder="搜尋商品…">
+  <button class="chip" id="onlyIn">只看有貨</button>
+  <button class="chip" id="refresh">重新整理</button>
+</div>
+<main id="list"><p class="note">載入庫存中…</p></main>
+<p class="note">資料由 GitHub 監測機器人每 5 分鐘更新；補貨與上新會即時通知 Discord。<br>在手機瀏覽器選「加入主畫面」可當 App 使用。</p>
+<script>
+const RAW = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/";
+const STORE = "skylrk.com";
+let onlyIn = false, query = "", lastData = null;
+
+async function getJSON(url) {
+  const r = await fetch(url + "?t=" + Date.now(), { cache: "no-store" });
+  if (!r.ok) throw new Error(url + " " + r.status);
+  return r.json();
+}
+
+function fmtPrice(cents) { return ((cents || 0) / 100).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2}); }
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function load() {
+  const list = document.getElementById("list");
+  try {
+    const [config, state] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json")]);
+    const targets = [...(config.targets || [])];
+    const known = new Set(targets.map(t => t.handle));
+    for (const h of (state._auto_handles || [])) if (!known.has(h)) targets.push({ handle: h, variants: [], auto: true });
+
+    // Try live titles/variants from the store; fall back to bot state.
+    const live = {};
+    await Promise.all(targets.map(async t => {
+      try { live[t.handle] = await getJSON(`https://${STORE}/products/${t.handle}.js`); } catch (e) { /* CORS/offline: use state */ }
+    }));
+
+    let latest = "";
+    const cards = [];
+    for (const t of targets) {
+      const p = live[t.handle];
+      const rows = [];
+      if (p) {
+        for (const v of p.variants) {
+          if (t.variants?.length && !t.variants.includes(v.id) && !t.variants.includes(v.title)) continue;
+          rows.push({ label: (t.label && v.title !== "Default Title" ? t.label + " / " : "") + (v.title === "Default Title" ? (t.label || "Default") : v.title), id: v.id, price: v.price, available: !!v.available });
+        }
+      } else {
+        for (const [key, s] of Object.entries(state)) {
+          if (!key.startsWith(t.handle + ":")) continue;
+          rows.push({ label: t.label || ("款式 " + key.split(":")[1]), id: key.split(":")[1], price: s.price, available: !!s.available });
+          if (s.checked_at > latest) latest = s.checked_at;
+        }
+      }
+      if (!rows.length) continue;
+      const title = p?.title || t.label || t.handle;
+      const inRows = rows.filter(r => r.available);
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto });
+    }
+    lastData = cards;
+    document.getElementById("updated").textContent = latest ? new Date(latest).toLocaleString("zh-TW", { hour12: false }) : new Date().toLocaleTimeString("zh-TW", { hour12: false });
+    render();
+  } catch (e) {
+    list.innerHTML = `<div class="err">載入失敗：${esc(e.message)}<br>請稍後重新整理。</div>`;
+  }
+}
+
+function render() {
+  const list = document.getElementById("list");
+  if (!lastData) return;
+  const q = query.trim().toLowerCase();
+  const shown = lastData.filter(c =>
+    (!onlyIn || c.inCount > 0) &&
+    (!q || c.title.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q) || c.rows.some(r => r.label.toLowerCase().includes(q)))
+  );
+  if (!shown.length) { list.innerHTML = `<p class="note">沒有符合的商品。</p>`; return; }
+  list.innerHTML = shown.map(c => {
+    const url = `https://${STORE}/products/${c.handle}`;
+    const firstIn = c.rows.find(r => r.available);
+    const minPrice = Math.min(...c.rows.map(r => r.price || 0));
+    return `<section class="card">
+      <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
+      <div class="meta">價格 ${fmtPrice(minPrice)} USD　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
+      <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${url}?variant=${r.id}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
+      <div class="actions">
+        <a class="btn" href="${url}">商品頁</a>
+        <a class="btn buy ${firstIn ? "" : "disabled"}" href="${firstIn ? `https://${STORE}/cart/${firstIn.id}:1` : "#"}">加入購物車</a>
+      </div>
+    </section>`;
+  }).join("");
+}
+
+document.getElementById("q").addEventListener("input", e => { query = e.target.value; render(); });
+document.getElementById("onlyIn").addEventListener("click", e => { onlyIn = !onlyIn; e.target.classList.toggle("on", onlyIn); render(); });
+document.getElementById("refresh").addEventListener("click", load);
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
