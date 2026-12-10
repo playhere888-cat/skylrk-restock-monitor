@@ -85,14 +85,17 @@ def variant_matches(variant: dict, wanted: list) -> bool:
 def send_discord(webhook_url: str, product: dict, variant: dict, store: str,
                  label: str | None = None, currency: str = "") -> bool:
     product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
+    cart_url = f"https://{store}/cart/{variant.get('id')}:1"
     price_text = fmt_price(variant.get("price")) + (f" {currency}" if currency else "")
     embed = {
         "title": f"補貨通知　{store}",
-        "description": f"[{product.get('title', 'Product')}]({product_url})",
+        "url": product_url,
+        "description": f"[{product.get('title', 'Product')}]({product_url})\n[加入購物車]({cart_url})",
         "color": 0x2ECC71,
         "fields": [
             {"name": "價格", "value": price_text, "inline": True},
             {"name": "有貨", "value": label or variant.get("title") or "Default", "inline": True},
+            {"name": "網站", "value": product_url, "inline": False},
         ],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -160,7 +163,8 @@ def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
                     print("    -> (no DISCORD_WEBHOOK_URL set; log only)")
             state[key] = {"available": available, "title": variant.get("title"),
                           "price": variant.get("price"), "checked_at": now}
-            summary_lines.append(f"{label}：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）")
+            product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
+            summary_lines.append(f"[{label}]({product_url})：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）")
     if webhook_url and not state.get("_status_sent"):
         if send_status_discord(webhook_url, store, summary_lines):
             state["_status_sent"] = {"sent_at": now}
