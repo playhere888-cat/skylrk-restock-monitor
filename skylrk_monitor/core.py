@@ -74,6 +74,17 @@ def remove_target(config, handle):
     return len(config["targets"]) < before
 
 
+DEFAULT_TARGETS = [{'handle': 'in-ear-wired-earbuds', 'label': 'PAPER', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-1', 'label': 'FROG', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-2', 'label': 'PASTEL', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-3', 'label': 'LAKE', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'hoodie-2', 'variants': []}, {'handle': 'boxer-brief-3-pack-3', 'variants': []}, {'handle': 'domo', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-spa', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-puff', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-factory', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-m-powder', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'domo-m-jet', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'domo-m-frog', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'juice-i', 'variants': [], 'label': 'JUICE'}, {'handle': 'juice-i-1', 'variants': [], 'label': 'JUICE'}, {'handle': 'juice-i-2', 'variants': [], 'label': 'JUICE'}, {'handle': 'usb-c-charging-cable', 'variants': [], 'label': 'USB-C'}, {'handle': 'lightning-charging-cable', 'variants': [], 'label': 'Lightning'}]
+
+
+def ensure_default_config(path=DEFAULT_CONFIG):
+    """First run of the packaged app: seed config.json with default targets."""
+    p = Path(path)
+    if p.exists():
+        return False
+    save_json(p, {"store": "skylrk.com", "currency": "USD", "targets": [dict(t) for t in DEFAULT_TARGETS]})
+    return True
+
 # ---------- store ----------
 
 def fetch_product_json(store, handle, retries=3, currency=""):

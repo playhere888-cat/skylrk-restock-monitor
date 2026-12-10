@@ -225,12 +225,22 @@ class MonitorApp:
         tk.Label(win, text="貼上商品網址或 handle").pack(anchor="w", padx=10)
 
         def do_add():
+            from tkinter import messagebox
+
             config = core.load_config(self.config_path)
             try:
-                if core.add_target(config, add_var.get()):
-                    core.save_json(self.config_path, config)
+                added = core.add_target(config, add_var.get())
             except ValueError:
-                pass
+                messagebox.showwarning(
+                    "無法新增",
+                    "這不是商品頁網址。請貼商品頁連結（例如 https://skylrk.com/products/in-ear-wired-earbuds-2）或商品 handle，商店首頁網址不行。",
+                    parent=win,
+                )
+                return
+            if added:
+                core.save_json(self.config_path, config)
+            else:
+                messagebox.showinfo("已在清單中", "這個商品已經在監測清單裡了。", parent=win)
             add_var.set("")
             refresh()
 
@@ -257,6 +267,7 @@ class MonitorApp:
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
     import tkinter as tk
 
+    core.ensure_default_config(config_path)
     root = tk.Tk()
     MonitorApp(root, config_path, state_path)
     root.mainloop()
