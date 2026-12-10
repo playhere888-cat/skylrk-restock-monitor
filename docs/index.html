@@ -132,10 +132,10 @@ function render() {
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
       <div class="meta">價格 ${fmtPrice(minPrice)} ${esc(c.currency)}　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
       </div></div>
-      <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${url}?variant=${r.id}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
+      <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${r.available ? `https://${STORE}/cart/${r.id}:1?checkout` : `${url}?variant=${r.id}`}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
-        <a class="btn buy ${firstIn ? "" : "disabled"}" href="${firstIn ? `https://${STORE}/cart/${firstIn.id}:1` : "#"}">加入購物車</a>
+        <a class="btn buy ${firstIn ? "" : "disabled"}" href="${firstIn ? `https://${STORE}/cart/${firstIn.id}:1?checkout` : "#"}">直接結帳</a>
       </div>
     </section>`;
   }).join("");

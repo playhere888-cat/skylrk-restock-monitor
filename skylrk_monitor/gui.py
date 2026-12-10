@@ -166,7 +166,7 @@ class MonitorApp:
                 elif kind in ("restock", "new"):
                     handle, vid, title = payload
                     store = core.load_config(self.config_path).get("store", "skylrk.com")
-                    cart_url = f"https://{store}/cart/{vid}:1" if vid != "-" else f"https://{store}/products/{handle}"
+                    cart_url = f"https://{store}/cart/{vid}:1?checkout" if vid != "-" else f"https://{store}/products/{handle}"
                     label = "補貨通知" if kind == "restock" else "上新通知"
                     body = f"{title}\n點此開啟結帳頁（已加入購物車）"
                     self.add_card(f"{label}　{store}", body, cart_url)

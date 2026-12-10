@@ -193,12 +193,12 @@ DASHBOARD_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/"
 
 def send_discord(webhook_url, store, product, variant, currency="", label=None):
     product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
-    cart_url = f"https://{store}/cart/{variant.get('id')}:1"
+    cart_url = f"https://{store}/cart/{variant.get('id')}:1?checkout"
     price_text = fmt_price(variant.get("price")) + (f" {currency}" if currency else "")
     embed = {
         "title": f"補貨通知　{store}",
         "url": product_url,
-        "description": f"[{product.get('title', 'Product')}]({product_url})\n[加入購物車]({cart_url})",
+        "description": f"[{product.get('title', 'Product')}]({product_url})\n[直接結帳]({cart_url})",
         "color": 0x2ECC71,
         "fields": [
             {"name": "價格", "value": price_text, "inline": True},
@@ -222,7 +222,7 @@ def send_new_product_discord(webhook_url, store, product, currency=""):
     price_text = fmt_price(catalog_price_cents(product)) + (f" {currency}" if currency else "")
     desc = f"[{product.get('title', 'Product')}]({product_url})"
     if avail:
-        desc += f"\n[加入購物車](https://{store}/cart/{avail[0].get('id')}:1)"
+        desc += f"\n[直接結帳](https://{store}/cart/{avail[0].get('id')}:1?checkout)"
     stock = f"有貨 {len(avail)}/{len(variants)} 款式" if variants else "尚無款式資訊"
     embed = {
         "title": f"上新通知　{store}",
