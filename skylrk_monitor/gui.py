@@ -145,13 +145,13 @@ class MonitorApp:
             for line in lines:
                 s = line.strip()
                 if s.startswith("RESTOCK_EVENT "):
-                    parts = s.split(" ", 3)
-                    if len(parts) == 4:
-                        self.events.put(("restock", (parts[1], parts[2], parts[3])))
+                    parts = s.split(" ", 4)
+                    if len(parts) == 5:
+                        self.events.put(("restock", (parts[1], parts[2], parts[3], parts[4])))
                 elif s.startswith("NEW_EVENT "):
                     parts = s.split(" ", 3)
                     if len(parts) == 4:
-                        self.events.put(("new", (parts[1], parts[2], parts[3])))
+                        self.events.put(("new", (parts[1], parts[2], "1", parts[3])))
             interval = max(30, int(self.interval_var.get()))
             self.settings["interval"] = interval
             save_settings(self.settings)
@@ -164,9 +164,9 @@ class MonitorApp:
                 if kind == "checked":
                     self.last_label.config(text=f"上次檢查 {payload}")
                 elif kind in ("restock", "new"):
-                    handle, vid, title = payload
+                    handle, vid, qty, title = payload
                     store = core.load_config(self.config_path).get("store", "skylrk.com")
-                    cart_url = f"https://{store}/cart/{vid}:1?checkout" if vid != "-" else f"https://{store}/products/{handle}"
+                    cart_url = f"https://{store}/cart/{vid}:{qty}?checkout" if vid != "-" else f"https://{store}/products/{handle}"
                     label = "補貨通知" if kind == "restock" else "上新通知"
                     body = f"{title}\n點此開啟結帳頁（已加入購物車）"
                     self.add_card(f"{label}　{store}", body, cart_url)

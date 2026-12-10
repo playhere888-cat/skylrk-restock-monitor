@@ -104,7 +104,7 @@ async function load() {
       const inRows = rows.filter(r => r.available);
       let img = p?.featured_image || state._images?.[t.handle] || "";
       if (img.startsWith("//")) img = "https:" + img;
-      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "" });
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1 });
     }
     lastData = cards;
     document.getElementById("updated").textContent = latest ? new Date(latest).toLocaleString("zh-TW", { hour12: false }) : new Date().toLocaleTimeString("zh-TW", { hour12: false });
@@ -132,10 +132,10 @@ function render() {
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
       <div class="meta">價格 ${fmtPrice(minPrice)} ${esc(c.currency)}　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
       </div></div>
-      <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${r.available ? `https://${STORE}/cart/${r.id}:1?checkout` : `${url}?variant=${r.id}`}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
+      <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${r.available ? `https://${STORE}/cart/${r.id}:${c.qty}?checkout` : `${url}?variant=${r.id}`}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
-        <a class="btn buy ${firstIn ? "" : "disabled"}" href="${firstIn ? `https://${STORE}/cart/${firstIn.id}:1?checkout` : "#"}">直接結帳</a>
+        <a class="btn buy ${firstIn ? "" : "disabled"}" href="${firstIn ? `https://${STORE}/cart/${firstIn.id}:${c.qty}?checkout` : "#"}">直接結帳${c.qty > 1 ? ` ×${c.qty}` : ""}</a>
       </div>
     </section>`;
   }).join("");

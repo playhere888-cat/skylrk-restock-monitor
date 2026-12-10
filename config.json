@@ -6,25 +6,29 @@
       "handle": "in-ear-wired-earbuds",
       "label": "PAPER",
       "note": "LED IN-EAR WIRED EARBUDS",
-      "variants": []
+      "variants": [],
+      "quantity": 5
     },
     {
       "handle": "in-ear-wired-earbuds-1",
       "label": "FROG",
       "note": "LED IN-EAR WIRED EARBUDS",
-      "variants": []
+      "variants": [],
+      "quantity": 5
     },
     {
       "handle": "in-ear-wired-earbuds-2",
       "label": "PASTEL",
       "note": "LED IN-EAR WIRED EARBUDS",
-      "variants": []
+      "variants": [],
+      "quantity": 5
     },
     {
       "handle": "in-ear-wired-earbuds-3",
       "label": "LAKE",
       "note": "LED IN-EAR WIRED EARBUDS",
-      "variants": []
+      "variants": [],
+      "quantity": 5
     },
     {
       "handle": "hoodie-2",

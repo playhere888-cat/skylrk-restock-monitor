@@ -191,9 +191,9 @@ def product_image(product):
 DASHBOARD_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/"
 
 
-def send_discord(webhook_url, store, product, variant, currency="", label=None):
+def send_discord(webhook_url, store, product, variant, currency="", label=None, quantity=1):
     product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
-    cart_url = f"https://{store}/cart/{variant.get('id')}:1?checkout"
+    cart_url = f"https://{store}/cart/{variant.get('id')}:{quantity}?checkout"
     price_text = fmt_price(variant.get("price")) + (f" {currency}" if currency else "")
     embed = {
         "title": f"補貨通知　{store}",
@@ -327,11 +327,12 @@ def check_once(config, state, webhook_url, log=print):
             # adding an in-stock product does not spam "restock" alerts.
             flipped = available and was is False
             if flipped:
+                qty = int(target.get("quantity") or 1)
                 log(f"    -> 補貨! {product.get('title')} / {label}")
-                log(f"RESTOCK_EVENT {handle} {variant.get('id')} {product.get('title')} / {label}")
+                log(f"RESTOCK_EVENT {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
                 if webhook_url:
                     try:
-                        ok = send_discord(webhook_url, store, product, variant, currency, label)
+                        ok = send_discord(webhook_url, store, product, variant, currency, label, qty)
                         log(f"    -> Discord: {'sent' if ok else 'failed'}")
                     except Exception as e:  # noqa: BLE001
                         log(f"    -> Discord error: {e}")
