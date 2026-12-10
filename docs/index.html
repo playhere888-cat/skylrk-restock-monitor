@@ -85,7 +85,8 @@ async function load() {
       if (p) {
         for (const v of p.variants) {
           if (t.variants?.length && !t.variants.includes(v.id) && !t.variants.includes(v.title)) continue;
-          rows.push({ label: (t.label && v.title !== "Default Title" ? t.label + " / " : "") + (v.title === "Default Title" ? (t.label || "Default") : v.title), id: v.id, price: v.price, available: !!v.available });
+          const vlabel = v.title === "Default Title" ? (t.label || "Default") : (t.label && t.label !== v.title ? t.label + " / " + v.title : v.title);
+          rows.push({ label: vlabel, id: v.id, price: v.price, available: !!v.available });
         }
       } else {
         for (const [key, s] of Object.entries(state)) {
