@@ -17,8 +17,8 @@ MOCK = {
 
 def test_baseline_flip_and_dedupe():
     current = {"mock": copy.deepcopy(MOCK)}
-    core.fetch_product_json = lambda store, handle: current["mock"]
-    core.fetch_catalog = lambda store: [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": []}]
+    core.fetch_product_json = lambda store, handle, **k: current["mock"]
+    core.fetch_catalog = lambda store, **k: [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": []}]
     sent, status_sent = [], []
     core.send_discord = lambda *a, **k: sent.append(a) or True
     core.send_status_discord = lambda *a, **k: status_sent.append(a) or True
@@ -41,8 +41,8 @@ def test_baseline_flip_and_dedupe():
 
 def test_new_product_detection():
     catalog = {"items": [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": [{"id": 1, "price": "25.00", "available": False}]}]}
-    core.fetch_catalog = lambda store: catalog["items"]
-    core.fetch_product_json = lambda store, handle: {"title": handle, "handle": handle, "variants": [{"id": 9, "title": "X", "price": 1000, "available": False}]}
+    core.fetch_catalog = lambda store, **k: catalog["items"]
+    core.fetch_product_json = lambda store, handle, **k: {"title": handle, "handle": handle, "variants": [{"id": 9, "title": "X", "price": 1000, "available": False}]}
     new_sent = []
     core.send_new_product_discord = lambda *a, **k: new_sent.append(a) or True
     core.send_discord = lambda *a, **k: True

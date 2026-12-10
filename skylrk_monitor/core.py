@@ -76,8 +76,10 @@ def remove_target(config, handle):
 
 # ---------- store ----------
 
-def fetch_product_json(store, handle, retries=3):
+def fetch_product_json(store, handle, retries=3, currency=""):
     url = f"https://{store}/products/{handle}.js"
+    if currency:
+        url += f"?currency={currency}"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     delay = 5
     for attempt in range(retries):
@@ -97,11 +99,13 @@ def fmt_price(cents):
     return f"{(cents or 0) / 100:,.2f}"
 
 
-def fetch_catalog(store, max_pages=5):
+def fetch_catalog(store, max_pages=5, currency=""):
     """All products in the store's public catalog (/products.json)."""
     products = []
     for page in range(1, max_pages + 1):
         url = f"https://{store}/products.json?limit=250&page={page}"
+        if currency:
+            url += f"&currency={currency}"
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=20) as resp:
             batch = json.loads(resp.read().decode("utf-8")).get("products", [])
@@ -146,7 +150,7 @@ def status_rows(config):
     for target in config["targets"]:
         handle = target["handle"]
         try:
-            product = fetch_product_json(store, handle)
+            product = fetch_product_json(store, handle, currency=config.get("currency", ""))
         except Exception as e:  # noqa: BLE001 - report per-target failure
             rows.append({"handle": handle, "error": str(e)})
             continue
@@ -177,6 +181,13 @@ def _post_webhook(webhook_url, payload):
         return 200 <= resp.status < 300
 
 
+def product_image(product):
+    img = product.get("featured_image") or ((product.get("images") or [None])[0])
+    if img and img.startswith("//"):
+        img = "https:" + img
+    return img
+
+
 def send_discord(webhook_url, store, product, variant, currency="", label=None):
     product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
     cart_url = f"https://{store}/cart/{variant.get('id')}:1"
@@ -193,6 +204,9 @@ def send_discord(webhook_url, store, product, variant, currency="", label=None):
         ],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    img = product_image(product)
+    if img:
+        embed["thumbnail"] = {"url": img}
     return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
 
 
@@ -218,6 +232,9 @@ def send_new_product_discord(webhook_url, store, product, currency=""):
         ],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    img = product_image(product)
+    if img:
+        embed["thumbnail"] = {"url": img}
     return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
 
 
@@ -245,7 +262,7 @@ def check_once(config, state, webhook_url, log=print):
     # not seen before triggers an 上新通知 and is auto-added to restock
     # monitoring via state["_auto_handles"].
     try:
-        catalog = fetch_catalog(store)
+        catalog = fetch_catalog(store, currency=currency)
     except Exception as e:  # noqa: BLE001
         log(f"  ! catalog fetch failed: {e}")
         catalog = []
@@ -282,10 +299,13 @@ def check_once(config, state, webhook_url, log=print):
         handle = target["handle"]
         log(f"[{now}] Checking {store}/products/{handle} ...")
         try:
-            product = fetch_product_json(store, handle)
+            product = fetch_product_json(store, handle, currency=currency)
         except Exception as e:  # noqa: BLE001
             log(f"  ! fetch failed: {e}")
             continue
+        img = product_image(product)
+        if img:
+            state.setdefault("_images", {})[handle] = img
         for variant in target_variants(target, product):
             key = f"{handle}:{variant.get('id')}"
             available = bool(variant.get("available"))

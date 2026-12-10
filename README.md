@@ -20,7 +20,7 @@ Shopify 商店公開商品 JSON：`https://skylrk.com/products/<handle>.js`，
 - PASTEL — https://skylrk.com/products/in-ear-wired-earbuds-2
 - LAKE — https://skylrk.com/products/in-ear-wired-earbuds-3
 
-想只盯某個顏色，刪掉其他 target 即可。價格以商店 JSON 回傳的 USD 顯示（目前 25.00 USD；網站本地化顯示約 TWD 880）。
+想只盯某個顏色，刪掉其他 target 即可。價格以台幣顯示（`config.json` 的 `currency: TWD`，機器人用 `?currency=TWD` 向商店取得台幣定價，例如耳機 TWD 880.00；改回 USD 則顯示美金）。Discord 通知與網頁版卡片都會附商品圖片。
 
 ## 用法 A：GitHub Actions（免主機，5 分鐘一次）
 

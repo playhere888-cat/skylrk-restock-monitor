@@ -22,6 +22,8 @@
   main { padding:4px 12px 28px; max-width:760px; margin:0 auto; }
   .card { background:#fff; border-radius:14px; padding:12px 14px; margin:10px 0; box-shadow:0 1px 4px rgba(0,0,0,.18); }
   .card h2 { margin:0 0 4px; font-size:16px; }
+  .card .head { display:flex; gap:12px; align-items:flex-start; }
+  .card img.thumb { width:84px; height:84px; object-fit:cover; border-radius:10px; flex:0 0 auto; background:#eee; }
   .card h2 a { color:#1a4f9c; text-decoration:none; }
   .meta { font-size:13px; color:#555; margin-bottom:8px; }
   .variants { display:flex; flex-wrap:wrap; gap:6px; }
@@ -98,7 +100,9 @@ async function load() {
       if (!rows.length) continue;
       const title = p?.title || t.label || t.handle;
       const inRows = rows.filter(r => r.available);
-      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto });
+      let img = p?.featured_image || state._images?.[t.handle] || "";
+      if (img.startsWith("//")) img = "https:" + img;
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "" });
     }
     lastData = cards;
     document.getElementById("updated").textContent = latest ? new Date(latest).toLocaleString("zh-TW", { hour12: false }) : new Date().toLocaleTimeString("zh-TW", { hour12: false });
@@ -122,8 +126,10 @@ function render() {
     const firstIn = c.rows.find(r => r.available);
     const minPrice = Math.min(...c.rows.map(r => r.price || 0));
     return `<section class="card">
+      <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="" loading="lazy"></a>` : ""}<div>
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
-      <div class="meta">價格 ${fmtPrice(minPrice)} USD　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
+      <div class="meta">價格 ${fmtPrice(minPrice)} ${esc(c.currency)}　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
+      </div></div>
       <div class="variants">${c.rows.map(r => `<span class="v ${r.available ? "in" : ""}"><a href="${url}?variant=${r.id}">${esc(r.label)}${r.available ? " ✓" : ""}</a></span>`).join("")}</div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
