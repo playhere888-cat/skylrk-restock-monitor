@@ -94,9 +94,9 @@ class MonitorApp:
         self.thread = None
 
         # SKYLRK-inspired palette: paper white, ink black, pastel product colors
-        self.PAPER = "#DFF2FA"  # sky tint (SKYLRK site hero)
-        self.SKY_TOP = "#A8D8F0"
-        self.SKY_BOTTOM = "#EEF9FE"
+        self.PAPER = "#B9CFF2"  # SKYLRK site periwinkle sky
+        self.SKY_TOP = "#9FBCEB"
+        self.SKY_BOTTOM = "#C9DAF6"
         self.INK = "#111111"
         self.MUTED = "#8A8578"
         self.LINE = "#E5E0D5"
@@ -114,20 +114,20 @@ class MonitorApp:
         header.pack(fill="x")
         brand = tk.Frame(header, bg=self.PAPER)
         brand.pack(side="left", padx=16, pady=(14, 0))
-        tk.Label(brand, text="SKYLRK", bg=self.PAPER, fg=self.INK,
-                 font=(SERIF, 26, "bold")).pack(anchor="w")
-        tk.Label(brand, text="R E S T O C K   M O N I T O R", bg=self.PAPER, fg=self.MUTED,
+        tk.Label(brand, text="SKYLRK", bg=self.PAPER, fg="white",
+                 font=(SANS, 26, "bold")).pack(anchor="w")
+        tk.Label(brand, text="R E S T O C K   M O N I T O R", bg=self.PAPER, fg="white",
                  font=(SANS, 8)).pack(anchor="w", pady=(0, 2))
         dots = tk.Frame(brand, bg=self.PAPER)
         dots.pack(anchor="w", pady=(2, 10))
         for c in self.ACCENTS:
             tk.Label(dots, text="●", bg=self.PAPER, fg=c, font=(SANS, 10)).pack(side="left", padx=(0, 3))
         self.btn_settings = RoundedButton(header, "設定", self.open_settings,
-                                          bg=self.PAPER, fg=self.INK, font=(SANS, 10),
-                                          outline=self.INK)
+                                          bg="white", fg=self.INK, font=(SANS, 10),
+                                          outline="white")
         self.btn_settings.pack(side="right", padx=(4, 16), pady=16)
         self.btn_toggle = RoundedButton(header, "開始監測", self.toggle,
-                                        bg=self.INK, fg="white", font=(SANS, 11, "bold"))
+                                        bg="white", fg=self.INK, font=(SANS, 11, "bold"))
         self.btn_toggle.pack(side="right", padx=4, pady=16)
         tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
         status = tk.Frame(root, bg=self.PAPER)
@@ -135,7 +135,7 @@ class MonitorApp:
         self.status_label = tk.Label(status, text="● 已停止", bg=self.PAPER, fg="#C0392B",
                                      font=(SANS, 10))
         self.status_label.pack(side="left", padx=16, pady=6)
-        self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg=self.PAPER, fg=self.MUTED,
+        self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg=self.PAPER, fg="#33507E",
                                    font=(SANS, 10))
         self.last_label.pack(side="left", padx=6, pady=6)
         tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
@@ -166,7 +166,7 @@ class MonitorApp:
         tk.Checkbutton(footer, text="補貨自動開啟結帳頁", bg=self.PAPER, fg=self.INK,
                        variable=self.auto_open_var,
                        command=self._save_auto_open).pack(side="left", padx=6, pady=10)
-        RoundedButton(footer, "測試通知", self.test_notify, bg=self.INK, fg="white",
+        RoundedButton(footer, "測試通知", self.test_notify, bg="white", fg=self.INK,
                       font=(SANS, 10)).pack(side="right", padx=16, pady=10)
 
         self.add_card("SKYLRK Monitor 已就緒", "按「開始監測」後會依檢查間隔監測 skylrk.com，補貨或上新時在此顯示並通知 Discord。", "")
@@ -178,8 +178,8 @@ class MonitorApp:
         w = max(c.winfo_width(), 480)
         h = max(c.winfo_height(), 400)
         c.delete("sky")
-        top = (168, 216, 240)
-        bottom = (238, 249, 254)
+        top = (159, 188, 235)
+        bottom = (201, 218, 246)
         steps = 40
         for i in range(steps):
             r = int(top[0] + (bottom[0] - top[0]) * i / steps)
@@ -195,6 +195,13 @@ class MonitorApp:
                 c.create_oval(cx + dx * s - r * s / 2, cy + dy * s - r * s / 3,
                               cx + dx * s + r * s / 2, cy + dy * s + r * s / 3,
                               fill="white", outline="", tags="sky")
+        import random
+
+        rng = random.Random(42)
+        for _ in range(500):
+            x, y = rng.uniform(0, w), rng.uniform(0, h)
+            shade = rng.choice(["#FFFFFF", "#8FB0E4", "#D6E4FA"])
+            c.create_oval(x, y, x + 1.5, y + 1.5, fill=shade, outline="", tags="sky")
         c.tag_lower("sky")
         c.itemconfigure(self._feed_win, width=w - 4)
 
@@ -231,7 +238,7 @@ class MonitorApp:
     def toggle(self):
         if self.thread and self.thread.is_alive():
             self.stop_flag.set()
-            self.btn_toggle.config(text="開始監測", bg=self.INK)
+            self.btn_toggle.config(text="開始監測", bg="white")
             self.status_label.config(text="● 已停止", fg="#C0392B")
         else:
             self.stop_flag.clear()
@@ -314,8 +321,8 @@ class MonitorApp:
         win.title("設定")
         win.geometry("460x440")
         win.configure(bg=self.PAPER)
-        tk.Label(win, text="SKYLRK", bg=self.PAPER, fg=self.INK,
-                 font=("Times New Roman", 18, "bold")).pack(anchor="w", padx=14, pady=(12, 0))
+        tk.Label(win, text="SKYLRK", bg=self.PAPER, fg="white",
+                 font=("Segoe UI", 18, "bold")).pack(anchor="w", padx=14, pady=(12, 0))
         tk.Label(win, text="Discord Webhook URL（只存在本機 settings.json）", bg=self.PAPER, fg=self.INK).pack(anchor="w", padx=14, pady=(10, 2))
         hook_var = tk.StringVar(value=self.settings.get("webhook_url", ""))
         tk.Entry(win, textvariable=hook_var, width=56).pack(padx=14)
@@ -371,9 +378,9 @@ class MonitorApp:
             save_settings(self.settings)
             win.destroy()
 
-        RoundedButton(row, "新增", do_add, bg=self.INK, fg="white", font=("Segoe UI", 10)).pack(side="left", padx=4)
+        RoundedButton(row, "新增", do_add, bg="white", fg=self.INK, font=("Segoe UI", 10)).pack(side="left", padx=4)
         RoundedButton(row, "移除選取", do_remove, bg=self.PAPER, fg=self.INK, font=("Segoe UI", 10), outline=self.INK).pack(side="left", padx=4)
-        RoundedButton(win, "儲存設定", do_save, bg=self.INK, fg="white", font=("Segoe UI", 10)).pack(pady=14)
+        RoundedButton(win, "儲存設定", do_save, bg="white", fg=self.INK, font=("Segoe UI", 10)).pack(pady=14)
 
 
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
