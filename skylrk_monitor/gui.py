@@ -49,7 +49,9 @@ class MonitorApp:
         self.thread = None
 
         # SKYLRK-inspired palette: paper white, ink black, pastel product colors
-        self.PAPER = "#FBFAF6"
+        self.PAPER = "#DFF2FA"  # sky tint (SKYLRK site hero)
+        self.SKY_TOP = "#A8D8F0"
+        self.SKY_BOTTOM = "#EEF9FE"
         self.INK = "#111111"
         self.MUTED = "#8A8578"
         self.LINE = "#E5E0D5"
@@ -96,12 +98,13 @@ class MonitorApp:
         # ----- feed -----
         feed_wrap = tk.Frame(root, bg=self.PAPER)
         feed_wrap.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(feed_wrap, bg=self.PAPER, highlightthickness=0)
+        self.canvas = tk.Canvas(feed_wrap, bg=self.SKY_BOTTOM, highlightthickness=0)
         scroll = ttk.Scrollbar(feed_wrap, orient="vertical", command=self.canvas.yview)
-        self.feed = tk.Frame(self.canvas, bg=self.PAPER)
+        self.feed = tk.Frame(self.canvas, bg=self.SKY_BOTTOM)
         self.feed.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.create_window((0, 0), window=self.feed, anchor="nw", width=480)
+        self._feed_win = self.canvas.create_window((0, 0), window=self.feed, anchor="nw", width=480)
         self.canvas.configure(yscrollcommand=scroll.set)
+        self.canvas.bind("<Configure>", self._draw_sky)
         self.canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
@@ -123,6 +126,32 @@ class MonitorApp:
 
         self.add_card("SKYLRK Monitor 已就緒", "按「開始監測」後會依檢查間隔監測 skylrk.com，補貨或上新時在此顯示並通知 Discord。", "")
         self.root.after(200, self._drain_events)
+
+    def _draw_sky(self, event=None):
+        """Paint a soft sky gradient with clouds behind the feed (SKYLRK site vibe)."""
+        c = self.canvas
+        w = max(c.winfo_width(), 480)
+        h = max(c.winfo_height(), 400)
+        c.delete("sky")
+        top = (168, 216, 240)
+        bottom = (238, 249, 254)
+        steps = 40
+        for i in range(steps):
+            r = int(top[0] + (bottom[0] - top[0]) * i / steps)
+            g = int(top[1] + (bottom[1] - top[1]) * i / steps)
+            b = int(top[2] + (bottom[2] - top[2]) * i / steps)
+            y0 = h * i / steps
+            y1 = h * (i + 1) / steps + 1
+            c.create_rectangle(0, y0, w, y1, fill=f"#{r:02x}{g:02x}{b:02x}", outline="", tags="sky")
+        clouds = [(0.15, 0.58, 100), (0.60, 0.50, 70), (0.85, 0.66, 120), (0.35, 0.78, 80), (0.72, 0.88, 90), (0.10, 0.92, 70)]
+        for fx, fy, s in clouds:
+            cx, cy = w * fx, h * fy
+            for dx, dy, r in [(-0.5, 0.1, 0.55), (0, -0.15, 0.8), (0.5, 0.1, 0.6), (0.15, 0.2, 0.7)]:
+                c.create_oval(cx + dx * s - r * s / 2, cy + dy * s - r * s / 3,
+                              cx + dx * s + r * s / 2, cy + dy * s + r * s / 3,
+                              fill="white", outline="", tags="sky")
+        c.tag_lower("sky")
+        c.itemconfigure(self._feed_win, width=w - 4)
 
     # ---------- cards ----------
     def add_card(self, title, body, url=""):
