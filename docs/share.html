@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SKYLRK 補貨監測程式 — 朋友版使用說明</title>
+<style>
+body{font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;max-width:720px;margin:0 auto;padding:24px 20px 48px;line-height:1.65;color:#1c1c1e;background:#fff}
+h1{font-size:26px;margin:0 0 4px} h2{font-size:19px;margin:28px 0 8px;border-bottom:2px solid #111;padding-bottom:4px}
+.sub{color:#666;margin:0 0 16px}
+.btn{display:block;text-align:center;background:#111;color:#fff;text-decoration:none;border-radius:12px;padding:14px;margin:10px 0;font-weight:700}
+.btn small{display:block;font-weight:400;opacity:.75;font-size:13px}
+ol,ul{padding-left:22px} li{margin:6px 0}
+.warn{background:#fff7e0;border:1px solid #e8c860;border-radius:10px;padding:12px 14px}
+.ok{background:#eef7ee;border:1px solid #9ecb9e;border-radius:10px;padding:12px 14px}
+code{background:#f2f2f2;border-radius:4px;padding:1px 5px;font-size:14px}
+footer{color:#888;font-size:13px;margin-top:36px;border-top:1px solid #ddd;padding-top:12px}
+@media(prefers-color-scheme:dark){body{background:#111;color:#eee}.btn{background:#eee;color:#111}code{background:#2a2a2a}.warn{background:#2e2a18}.ok{background:#1c2b1c}}
+</style></head><body>
+<h1>SKYLRK 補貨監測程式</h1>
+<p class="sub">免費桌面程式：盯 skylrk.com 補貨與上新，補貨瞬間自動打開結帳頁。</p>
+
+<h2>1. 下載（免登入 GitHub）</h2>
+<a class="btn" href="https://github.com/playhere888-cat/skylrk-restock-monitor/releases/download/desktop-v1/ShopifyMonitor-Windows.zip">Windows 版下載<small>ShopifyMonitor-Windows.zip · 約 11 MB</small></a>
+<a class="btn" href="https://github.com/playhere888-cat/skylrk-restock-monitor/releases/download/desktop-v1/ShopifyMonitor-macOS.zip">macOS 版下載<small>ShopifyMonitor-macOS.zip · 約 19 MB</small></a>
+<p>下載頁（含說明）：<a href="https://github.com/playhere888-cat/skylrk-restock-monitor/releases/tag/desktop-v1">github.com/playhere888-cat/skylrk-restock-monitor/releases</a></p>
+
+<h2>2. 第一次開啟（系統警告是正常的）</h2>
+<ul>
+<li><b>Windows：</b>解壓 zip → 執行 <code>ShopifyMonitor.exe</code>。若跳「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」。</li>
+<li><b>Mac：</b>解壓 zip → 在 <code>ShopifyMonitor</code> 上按右鍵 →「打開」→ 再按「打開」。之後就能直接點兩下開啟。</li>
+</ul>
+<p class="warn">為什麼會有警告？這是朋友自製、未購買程式碼簽章的免費程式，系統不認識它所以提醒。原始碼公開在 GitHub，可以自行檢視。</p>
+
+<h2>3. 開始監測</h2>
+<ol>
+<li>打開程式，按「開始」。</li>
+<li>檢查間隔可調，最低 30 秒（建議 30–60 秒，太頻繁可能被商店限流）。</li>
+<li>預設監測 SKYLRK 的缺貨商品（耳機 4 色、DOMO、JUICE、充電線等），新上架的商品也會自動加入並通知。</li>
+</ol>
+
+<h2>4. 補貨時會發生什麼事</h2>
+<ul>
+<li>程式跳出補貨卡片（商品、價格、連結）。</li>
+<li>若勾選「補貨自動開啟結帳頁」，瀏覽器會自動打開<b>已加入購物車</b>的結帳頁，你用 Shop Pay 點一下確認付款即可，幾秒完成。</li>
+<li>程式<b>不會</b>自動付款、不會儲存你的卡號——最後一步永遠由你自己確認。</li>
+</ul>
+
+<h2>5. （可選）Discord 通知</h2>
+<ol>
+<li>在你的 Discord 伺服器：頻道設定 → 整合 → Webhook → 新增 → 複製 Webhook URL。</li>
+<li>程式右上「設定」→ 貼上 Webhook URL → 儲存。</li>
+<li>按「測試通知」，Discord 收到訊息就是成功。</li>
+</ol>
+<p class="ok">你的 Webhook 只存在你自己的電腦（本機設定檔），不會上傳、不會和別人共用。</p>
+
+<h2>6. 常見問題</h2>
+<ul>
+<li><b>按開始沒反應？</b>確認網路正常；間隔先調 60 秒再試。</li>
+<li><b>沒收到 Discord 通知？</b>先按「測試通知」；Webhook URL 要整串貼上，不要多空格。</li>
+<li><b>結帳頁沒自動打開？</b>確認下方「補貨自動開啟結帳頁」有勾選，且瀏覽器沒有擋彈出視窗。</li>
+<li><b>價格顯示美金？</b>是的，程式與通知統一顯示 USD。</li>
+<li><b>想自己改程式？</b>原始碼：<a href="https://github.com/playhere888-cat/skylrk-restock-monitor">github.com/playhere888-cat/skylrk-restock-monitor</a>（Code → Download ZIP，或 Fork 後用 GitHub Actions 24 小時雲端監測）。</li>
+</ul>
+
+<footer>SKYLRK 補貨監測程式 · 桌面版 v1 · 本說明由毛毛整理，2026-12-10。程式僅供個人監測使用，購買仍需自行完成結帳。</footer>
+<h2>手機看庫存</h2><p>不用開電腦也能看即時庫存（有貨排最前面，耳機可一鍵結帳 ×5）：<a href="https://playhere888-cat.github.io/skylrk-restock-monitor/">playhere888-cat.github.io/skylrk-restock-monitor</a></p></body></html>
