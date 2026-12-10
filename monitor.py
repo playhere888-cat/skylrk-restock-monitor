@@ -110,9 +110,29 @@ def send_discord(webhook_url: str, product: dict, variant: dict, store: str,
         return False
 
 
+def send_status_discord(webhook_url: str, store: str, lines: list) -> bool:
+    """One-time startup summary so the user can confirm Discord delivery works."""
+    embed = {
+        "title": f"監測啟動　{store}",
+        "description": "\n".join(lines) or "（無監測目標）",
+        "color": 0x3498DB,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    payload = json.dumps({"username": "Shopify Bot", "embeds": [embed]}).encode("utf-8")
+    req = urllib.request.Request(webhook_url, data=payload,
+                                 headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return 200 <= resp.status < 300
+    except Exception as e:  # noqa: BLE001
+        print(f"  ! Discord status webhook failed: {e}", file=sys.stderr)
+        return False
+
+
 def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
     store = config.get("store", "skylrk.com")
     now = datetime.now(timezone.utc).isoformat()
+    summary_lines = []
     for target in config.get("targets", []):
         handle = target["handle"]
         wanted = target.get("variants", [])
@@ -140,6 +160,11 @@ def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
                     print("    -> (no DISCORD_WEBHOOK_URL set; log only)")
             state[key] = {"available": available, "title": variant.get("title"),
                           "price": variant.get("price"), "checked_at": now}
+            summary_lines.append(f"{label}：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）")
+    if webhook_url and not state.get("_status_sent"):
+        if send_status_discord(webhook_url, store, summary_lines):
+            state["_status_sent"] = {"sent_at": now}
+            print("  -> Discord startup summary sent")
     return state
 
 
