@@ -34,6 +34,51 @@ def save_settings(data):
     SETTINGS_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
+def _rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
+    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    return canvas.create_polygon(pts, smooth=True, **kw)
+
+
+class RoundedButton:
+    """Canvas-drawn pill button with rounded corners (tk.Button is square)."""
+
+    def __init__(self, parent, text, command, bg, fg, font, outline=None, padx=16, pady=7):
+        import tkinter as tk
+
+        self.command = command
+        self.bg = bg
+        self.fg = fg
+        self.font = font
+        self.outline = outline or bg
+        self.text = text
+        self.canvas = tk.Canvas(parent, bg=parent.cget("bg"), highlightthickness=0, cursor="hand2")
+        self._draw(padx, pady)
+        self.canvas.bind("<Button-1>", lambda e: self.command() if self.command else None)
+
+    def _draw(self, padx=16, pady=7):
+        import tkinter.font as tkfont
+
+        f = tkfont.Font(font=self.font)
+        w = f.measure(self.text) + padx * 2
+        h = f.metrics("linespace") + pady * 2
+        self.canvas.configure(width=w, height=h)
+        self.canvas.delete("all")
+        _rounded_rect(self.canvas, 1, 1, w - 1, h - 1, h // 2, fill=self.bg, outline=self.outline)
+        self.canvas.create_text(w // 2, h // 2, text=self.text, fill=self.fg, font=self.font)
+
+    def pack(self, **kw):
+        self.canvas.pack(**kw)
+
+    def config(self, **kw):
+        if "text" in kw:
+            self.text = kw["text"]
+        if "bg" in kw:
+            self.bg = kw["bg"]
+            self.outline = kw["bg"]
+        self._draw()
+
+
 class MonitorApp:
     def __init__(self, root, config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
         import tkinter as tk
@@ -77,12 +122,12 @@ class MonitorApp:
         dots.pack(anchor="w", pady=(2, 10))
         for c in self.ACCENTS:
             tk.Label(dots, text="●", bg=self.PAPER, fg=c, font=(SANS, 10)).pack(side="left", padx=(0, 3))
-        self.btn_settings = tk.Button(header, text="設定", bg=self.PAPER, fg=self.INK,
-                                      relief="solid", bd=1, font=(SANS, 10),
-                                      command=self.open_settings)
+        self.btn_settings = RoundedButton(header, "設定", self.open_settings,
+                                          bg=self.PAPER, fg=self.INK, font=(SANS, 10),
+                                          outline=self.INK)
         self.btn_settings.pack(side="right", padx=(4, 16), pady=16)
-        self.btn_toggle = tk.Button(header, text="開始監測", bg=self.INK, fg="white",
-                                    relief="flat", font=(SANS, 11, "bold"), command=self.toggle)
+        self.btn_toggle = RoundedButton(header, "開始監測", self.toggle,
+                                        bg=self.INK, fg="white", font=(SANS, 11, "bold"))
         self.btn_toggle.pack(side="right", padx=4, pady=16)
         tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
         status = tk.Frame(root, bg=self.PAPER)
@@ -121,8 +166,8 @@ class MonitorApp:
         tk.Checkbutton(footer, text="補貨自動開啟結帳頁", bg=self.PAPER, fg=self.INK,
                        variable=self.auto_open_var,
                        command=self._save_auto_open).pack(side="left", padx=6, pady=10)
-        tk.Button(footer, text="測試通知", bg=self.INK, fg="white", relief="flat",
-                  command=self.test_notify).pack(side="right", padx=16, pady=10)
+        RoundedButton(footer, "測試通知", self.test_notify, bg=self.INK, fg="white",
+                      font=(SANS, 10)).pack(side="right", padx=16, pady=10)
 
         self.add_card("SKYLRK Monitor 已就緒", "按「開始監測」後會依檢查間隔監測 skylrk.com，補貨或上新時在此顯示並通知 Discord。", "")
         self.root.after(200, self._drain_events)
@@ -158,12 +203,10 @@ class MonitorApp:
         tk = self.tk
         accent = self.ACCENTS[self._accent_i % len(self.ACCENTS)]
         self._accent_i += 1
-        card = tk.Frame(self.feed, bg="white", highlightbackground=self.LINE,
-                        highlightthickness=1)
+        card = tk.Canvas(self.feed, bg=self.SKY_BOTTOM, highlightthickness=0)
         card.pack(fill="x", padx=16, pady=6)
-        tk.Frame(card, bg=accent, width=5).pack(side="left", fill="y")
         inner = tk.Frame(card, bg="white")
-        inner.pack(side="left", fill="both", expand=True)
+        win_id = card.create_window(14, 4, window=inner, anchor="nw", width=440)
         tk.Label(inner, text=title, bg="white", fg=self.INK,
                  font=("Times New Roman", 13, "bold"),
                  anchor="w").pack(fill="x", padx=12, pady=(10, 2))
@@ -173,6 +216,12 @@ class MonitorApp:
         lbl.pack(fill="x", padx=12, pady=(0, 10))
         if url:
             lbl.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+        inner.update_idletasks()
+        h = inner.winfo_reqheight() + 8
+        card.configure(height=h)
+        _rounded_rect(card, 1, 1, 463, h - 1, 14, fill="white", outline=self.LINE)
+        card.create_rectangle(8, 12, 12, h - 12, fill=accent, outline="")
+        card.tag_raise(win_id)
         self.canvas.yview_moveto(1.0)
 
     # ---------- monitoring ----------
@@ -322,9 +371,9 @@ class MonitorApp:
             save_settings(self.settings)
             win.destroy()
 
-        tk.Button(row, text="新增", bg=self.INK, fg="white", relief="flat", command=do_add).pack(side="left", padx=4)
-        tk.Button(row, text="移除選取", bg=self.PAPER, fg=self.INK, relief="solid", bd=1, command=do_remove).pack(side="left", padx=4)
-        tk.Button(win, text="儲存設定", bg=self.INK, fg="white", relief="flat", command=do_save).pack(pady=14)
+        RoundedButton(row, "新增", do_add, bg=self.INK, fg="white", font=("Segoe UI", 10)).pack(side="left", padx=4)
+        RoundedButton(row, "移除選取", do_remove, bg=self.PAPER, fg=self.INK, font=("Segoe UI", 10), outline=self.INK).pack(side="left", padx=4)
+        RoundedButton(win, "儲存設定", do_save, bg=self.INK, fg="white", font=("Segoe UI", 10)).pack(pady=14)
 
 
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
