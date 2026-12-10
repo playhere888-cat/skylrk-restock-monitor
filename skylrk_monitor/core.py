@@ -283,6 +283,9 @@ def check_once(config, state, webhook_url, log=print):
                 h = product.get("handle")
                 if h and h not in known:
                     log(f"  -> 上新! {product.get('title')} ({h})")
+                    avail = [v for v in product.get("variants", []) if v.get("available")]
+                    first_vid = avail[0].get("id") if avail else "-"
+                    log(f"NEW_EVENT {h} {first_vid} {product.get('title')}")
                     if webhook_url:
                         try:
                             ok = send_new_product_discord(webhook_url, store, product, currency)
@@ -325,6 +328,7 @@ def check_once(config, state, webhook_url, log=print):
             flipped = available and was is False
             if flipped:
                 log(f"    -> 補貨! {product.get('title')} / {label}")
+                log(f"RESTOCK_EVENT {handle} {variant.get('id')} {product.get('title')} / {label}")
                 if webhook_url:
                     try:
                         ok = send_discord(webhook_url, store, product, variant, currency, label)

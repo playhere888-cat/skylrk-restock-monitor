@@ -91,6 +91,10 @@ class MonitorApp:
         tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
                    textvariable=self.interval_var).pack(side="left", pady=8)
         tk.Label(footer, text="秒", bg="#f2f2f2").pack(side="left", padx=4, pady=8)
+        self.auto_open_var = tk.BooleanVar(value=bool(self.settings.get("auto_open_checkout", True)))
+        tk.Checkbutton(footer, text="補貨自動開啟結帳頁", bg="#f2f2f2",
+                       variable=self.auto_open_var,
+                       command=self._save_auto_open).pack(side="left", padx=6, pady=8)
         tk.Button(footer, text="🔔 測試通知", command=self.test_notify).pack(side="right", padx=10, pady=8)
 
         self.add_card("Shopify Monitor 已就緒", "按「開始」後會依檢查間隔監測，補貨時在此顯示並通知 Discord。", "")
@@ -139,8 +143,15 @@ class MonitorApp:
                 lines.append(f"錯誤：{e}")
             self.events.put(("checked", datetime.now().strftime("%H:%M:%S")))
             for line in lines:
-                if "補貨!" in line:
-                    self.events.put(("restock", line.strip()))
+                s = line.strip()
+                if s.startswith("RESTOCK_EVENT "):
+                    parts = s.split(" ", 3)
+                    if len(parts) == 4:
+                        self.events.put(("restock", (parts[1], parts[2], parts[3])))
+                elif s.startswith("NEW_EVENT "):
+                    parts = s.split(" ", 3)
+                    if len(parts) == 4:
+                        self.events.put(("new", (parts[1], parts[2], parts[3])))
             interval = max(30, int(self.interval_var.get()))
             self.settings["interval"] = interval
             save_settings(self.settings)
@@ -152,8 +163,15 @@ class MonitorApp:
                 kind, payload = self.events.get_nowait()
                 if kind == "checked":
                     self.last_label.config(text=f"上次檢查 {payload}")
-                elif kind == "restock":
-                    self.add_card("補貨通知　skylrk.com", payload, "https://skylrk.com")
+                elif kind in ("restock", "new"):
+                    handle, vid, title = payload
+                    store = core.load_config(self.config_path).get("store", "skylrk.com")
+                    cart_url = f"https://{store}/cart/{vid}:1" if vid != "-" else f"https://{store}/products/{handle}"
+                    label = "補貨通知" if kind == "restock" else "上新通知"
+                    body = f"{title}\n點此開啟結帳頁（已加入購物車）"
+                    self.add_card(f"{label}　{store}", body, cart_url)
+                    if self.auto_open_var.get():
+                        webbrowser.open(cart_url)
                 elif kind == "info":
                     self.add_card("Shopify Monitor", payload, "")
         except queue.Empty:
@@ -161,6 +179,10 @@ class MonitorApp:
         self.root.after(200, self._drain_events)
 
     # ---------- actions ----------
+    def _save_auto_open(self):
+        self.settings["auto_open_checkout"] = bool(self.auto_open_var.get())
+        save_settings(self.settings)
+
     def test_notify(self):
         hook = self.webhook()
         if not hook:
