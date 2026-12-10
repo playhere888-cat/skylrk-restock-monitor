@@ -121,6 +121,10 @@ function render() {
   const shown = lastData.filter(c =>
     (!onlyIn || c.inCount > 0) &&
     (!q || c.title.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q) || c.rows.some(r => r.label.toLowerCase().includes(q)))
+  ).sort((a, b) =>
+    (b.inCount > 0) - (a.inCount > 0) ||
+    (b.handle.startsWith("in-ear-wired-earbuds")) - (a.handle.startsWith("in-ear-wired-earbuds")) ||
+    a.title.localeCompare(b.title)
   );
   if (!shown.length) { list.innerHTML = `<p class="note">沒有符合的商品。</p>`; return; }
   list.innerHTML = shown.map(c => {

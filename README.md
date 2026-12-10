@@ -26,7 +26,8 @@ https://playhere888-cat.github.io/skylrk-restock-monitor/
 
 目前監測 18 件缺貨／部分缺貨商品（37 個款式）：LED IN-EAR WIRED EARBUDS 4 色、
 DOMO (S)／(M)、JUICE、USB-C／Lightning 充電線、HOODIE - SUPER BLUE、BOXER BRIEF 3-PACK 等。
-商店出現新商品時會發「上新通知」並自動加入補貨監測。目標清單在 `config.json`。
+商店出現新商品時會發「上新通知」並自動加入補貨監測。目標清單在 `config.json`，
+每個目標可設 `quantity`（結帳連結預設加入的數量；耳機 4 色預設 5，其他商品預設 1）。
 
 ## 原理
 
