@@ -188,6 +188,9 @@ def product_image(product):
     return img
 
 
+DASHBOARD_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/"
+
+
 def send_discord(webhook_url, store, product, variant, currency="", label=None):
     product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
     cart_url = f"https://{store}/cart/{variant.get('id')}:1"
@@ -201,6 +204,7 @@ def send_discord(webhook_url, store, product, variant, currency="", label=None):
             {"name": "價格", "value": price_text, "inline": True},
             {"name": "有貨", "value": label or variant.get("title") or "Default", "inline": True},
             {"name": "網站", "value": product_url, "inline": False},
+            {"name": "手機監測網頁", "value": DASHBOARD_URL, "inline": False},
         ],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -229,6 +233,7 @@ def send_new_product_discord(webhook_url, store, product, currency=""):
             {"name": "價格", "value": price_text, "inline": True},
             {"name": "庫存", "value": stock, "inline": True},
             {"name": "網站", "value": product_url, "inline": False},
+            {"name": "手機監測網頁", "value": DASHBOARD_URL, "inline": False},
         ],
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -242,7 +247,7 @@ def send_status_discord(webhook_url, store, lines, title="監測啟動"):
     """Startup / newly-added-targets summary so the user can confirm Discord delivery works."""
     embed = {
         "title": f"{title}　{store}",
-        "description": "\n".join(lines) if lines else "（尚無監測目標）",
+        "description": ("\n".join(lines) if lines else "（尚無監測目標）") + f"\n\n手機監測網頁：{DASHBOARD_URL}",
         "color": 0x3498DB,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
