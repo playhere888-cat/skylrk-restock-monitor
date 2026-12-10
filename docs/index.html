@@ -74,10 +74,10 @@ async function load() {
     for (const h of (state._auto_handles || [])) if (!known.has(h)) targets.push({ handle: h, variants: [], auto: true });
 
     // Try live titles/variants from the store; fall back to bot state.
+    // Prices/availability come from the bot state only: the store's live .js
+    // endpoint localizes prices by visitor country (TWD in Taiwan) regardless
+    // of the currency parameter, which would mismatch the configured label.
     const live = {};
-    await Promise.all(targets.map(async t => {
-      try { live[t.handle] = await getJSON(`https://${STORE}/products/${t.handle}.js?currency=${encodeURIComponent(config.currency || "USD")}`); } catch (e) { /* CORS/offline: use state */ }
-    }));
 
     let latest = "";
     const cards = [];
