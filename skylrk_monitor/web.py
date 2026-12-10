@@ -1,0 +1,107 @@
+"""Local dashboard for the SKYLRK restock monitor (stdlib http.server).
+
+Run:  python3 -m skylrk_monitor serve   ->  http://127.0.0.1:8765
+Local only: binds to 127.0.0.1. Lets you view live stock, add/remove
+monitored products, and trigger a check without editing JSON by hand.
+"""
+
+import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import core
+
+PAGE = """<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<title>SKYLRK 補貨監測</title><style>
+body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:860px;padding:0 1rem}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid #ddd;padding:.45rem .6rem;text-align:left}
+.in{color:#0a7d2c;font-weight:600}.out{color:#b00}
+form.inline{display:inline}input[type=text]{width:60%;padding:.45rem}button{padding:.45rem .9rem}
+.note{color:#666;font-size:.9em}</style></head><body>
+<h1>SKYLRK 補貨監測</h1>
+<p class="note">監測目標與即時庫存（頁面載入時查詢）。補貨時會透過 Discord 通知。</p>
+<table><tr><th>商品</th><th>款式</th><th>價格</th><th>庫存</th><th>連結</th><th></th></tr>
+{rows}</table>
+<h2>新增監測商品</h2>
+<form method="post" action="/add"><input type="text" name="target" placeholder="貼上商品網址或 handle，例如 https://skylrk.com/products/domo">
+<button type="submit">加入監測</button></form>
+<h2>立即檢查一次</h2>
+<form method="post" action="/check"><button type="submit">檢查庫存（會發 Discord 通知，如有補貨）</button></form>
+</body></html>"""
+
+
+def _rows_html(config):
+    out = []
+    for r in core.status_rows(config):
+        if "error" in r:
+            out.append(f"<tr><td>{html.escape(r['handle'])}</td><td colspan='4'>查詢失敗：{html.escape(r['error'])}</td>"
+                       f"<td>{_remove_form(r['handle'])}</td></tr>")
+            continue
+        stock = "<span class='in'>有貨</span>" if r["available"] else "<span class='out'>缺貨</span>"
+        out.append(
+            f"<tr><td>{html.escape(r['product'] or '')}</td><td>{html.escape(r['label'])}</td>"
+            f"<td>{r['price']}</td><td>{stock}</td>"
+            f"<td><a href='{r['url']}'>商品頁</a> · <a href='{r['cart_url']}'>加入購物車</a></td>"
+            f"<td>{_remove_form(r['handle'])}</td></tr>"
+        )
+    return "\n".join(out) or "<tr><td colspan='6'>尚無監測目標</td></tr>"
+
+
+def _remove_form(handle):
+    return (f"<form class='inline' method='post' action='/remove'>"
+            f"<input type='hidden' name='target' value='{html.escape(handle)}'>"
+            f"<button type='submit'>移除</button></form>")
+
+
+def make_handler(config_path, state_path):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # keep console quiet
+            pass
+
+        def _send(self, body, code=200):
+            data = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if urlparse(self.path).path != "/":
+                return self._send("Not found", 404)
+            config = core.load_config(config_path)
+            self._send(PAGE.replace("{rows}", _rows_html(config)))
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            length = int(self.headers.get("Content-Length") or 0)
+            form = parse_qs(self.rfile.read(length).decode("utf-8")) if length else {}
+            target = (form.get("target") or [""])[0]
+            config = core.load_config(config_path)
+            try:
+                if path == "/add":
+                    if core.add_target(config, target):
+                        core.save_json(config_path, config)
+                elif path == "/remove":
+                    if core.remove_target(config, target):
+                        core.save_json(config_path, config)
+                elif path == "/check":
+                    core.run_check(config_path, state_path)
+                else:
+                    return self._send("Not found", 404)
+            except ValueError as e:
+                return self._send(f"<p>{html.escape(str(e))}</p><p><a href='/'>返回</a></p>", 400)
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.end_headers()
+
+    return Handler
+
+
+def serve(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE, host="127.0.0.1", port=8765):
+    server = ThreadingHTTPServer((host, port), make_handler(config_path, state_path))
+    print(f"SKYLRK 補貨監測介面：http://{host}:{port}（Ctrl+C 結束）")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass

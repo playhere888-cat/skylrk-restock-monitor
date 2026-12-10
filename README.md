@@ -34,22 +34,59 @@ Shopify 商店公開商品 JSON：`https://skylrk.com/products/<handle>.js`，
 
 ## 用法 B：本機 / VPS（30 秒起跳，像截圖那樣）
 
+程式已封裝成 Python 套件 `skylrk_monitor`，提供 CLI 與本機網頁介面：
+
 ```bash
 export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-python3 monitor.py --test-notify     # 先測通知通不通
-python3 monitor.py --watch --interval 60
+python3 -m skylrk_monitor test-notify        # 先測通知通不通
+python3 -m skylrk_monitor status             # 看監測目標的即時庫存
+python3 -m skylrk_monitor list               # 列出監測目標
+python3 -m skylrk_monitor add https://skylrk.com/products/domo   # 新增監測商品
+python3 -m skylrk_monitor remove domo        # 移除監測商品
+python3 -m skylrk_monitor watch --interval 60
+python3 -m skylrk_monitor serve              # 網頁介面 http://127.0.0.1:8765
 ```
 
-間隔不要低於 30 秒，避免被商店限流（429）。機器人遇到 429 會報錯並退避，
-不會硬打。
+也可以 `pip install .` 後直接用 `skylrk-monitor` 指令。
+
+## 用法 C：桌面 GUI 程式（Shopify Monitor 視窗）
+
+```bash
+python3 -m skylrk_monitor gui
+```
+
+視窗包含：監測狀態與上次檢查時間、開始/停止按鈕、補貨通知卡片列表、
+檢查間隔（秒）設定、測試通知按鈕；「設定」裡可貼 Discord Webhook URL
+（只存在本機 `settings.json`，不會上傳 GitHub）並新增/移除監測商品。
+
+打包成免安裝的桌面程式（Windows `.exe` / macOS `.app`）：
+
+```bash
+pip install pyinstaller
+pyinstaller --onefile --windowed --name ShopifyMonitor app.py
+```
+
+或用 GitHub Actions 自動打包：把 `packaging/build-app.yml` 複製到
+`.github/workflows/build-app.yml`（在 GitHub 網頁新增檔案），
+再到 Actions 頁籤手動執行，產物在該次 run 的 Artifacts 下載。
+網頁介面可以看即時庫存、貼上商品網址新增監測、移除目標、立即檢查一次，
+不用手改 JSON。新加入的商品第一次只會建立基準狀態（不會誤報補貨），
+之後缺貨變有貨才通知，並會發一則「新增監測」摘要到 Discord。
+
+間隔不要低於 30 秒，避免被商店限流（429）。機器人遇到 429 會退避重試，
+不會硬打。舊指令 `python3 monitor.py` 仍可使用（GitHub Actions 用它跑 check）。
 
 ## 檔案
 
-- `monitor.py` — 監測主程式（純 Python 標準庫，免安裝套件）
+- `skylrk_monitor/core.py` — 核心邏輯（抓取、比對、Discord 通知）
+- `skylrk_monitor/cli.py` — 命令列介面（check / watch / status / add / remove / serve…）
+- `skylrk_monitor/web.py` — 本機網頁介面（標準庫 http.server）
+- `monitor.py` — 相容入口（GitHub Actions 執行它）
+- `pyproject.toml` — 套件設定（`pip install .` 後有 `skylrk-monitor` 指令）
 - `config.json` — 商店與監測目標
 - `state.json` — 上次庫存狀態（自動產生；Actions 會 commit 回來防重複通知）
 - `.github/workflows/monitor.yml` — GitHub Actions 排程
-- `tests/test_monitor.py` — 離線測試（mock 資料，驗證補貨偵測與去重）
+- `tests/test_monitor.py` — 離線測試（mock 資料，驗證補貨偵測、去重、目標管理）
 
 ## 之後可加
 

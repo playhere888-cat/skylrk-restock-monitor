@@ -1,0 +1,244 @@
+"""Desktop GUI for the SKYLRK restock monitor (tkinter, stdlib only).
+
+Layout mirrors a typical Shopify Monitor desktop app:
+  - header: title, monitoring status, last-check time, settings, start/stop
+  - feed: restock alert cards (click product name to open the page)
+  - footer: check-interval spinner (seconds), test-notification button
+
+Run:  python3 -m skylrk_monitor gui     (or double-click the packaged app)
+Package as a standalone app with PyInstaller (see README / packaging/).
+"""
+
+import json
+import os
+import queue
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from pathlib import Path
+
+from . import core
+
+SETTINGS_PATH = core.ROOT / "settings.json"  # local only; listed in .gitignore
+
+
+def load_settings():
+    try:
+        return json.loads(SETTINGS_PATH.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_settings(data):
+    SETTINGS_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+class MonitorApp:
+    def __init__(self, root, config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.tk = tk
+        self.root = root
+        self.config_path = Path(config_path)
+        self.state_path = Path(state_path)
+        self.settings = load_settings()
+        self.events = queue.Queue()
+        self.stop_flag = threading.Event()
+        self.thread = None
+
+        root.title("Shopify Monitor")
+        root.geometry("520x720")
+        root.configure(bg="#8fa8c8")
+
+        # ----- header -----
+        header = tk.Frame(root, bg="#1f2d3d")
+        header.pack(fill="x")
+        tk.Label(header, text="🐱 Shopify Monitor", bg="#1f2d3d", fg="white",
+                 font=("Segoe UI", 16, "bold")).pack(side="left", padx=12, pady=(8, 0))
+        self.btn_settings = tk.Button(header, text="⚙ 設定", command=self.open_settings)
+        self.btn_settings.pack(side="right", padx=6, pady=10)
+        self.btn_toggle = tk.Button(header, text="▶ 開始", bg="#2ecc71", fg="white",
+                                    font=("Segoe UI", 11, "bold"), command=self.toggle)
+        self.btn_toggle.pack(side="right", padx=6, pady=10)
+        status = tk.Frame(root, bg="#1f2d3d")
+        status.pack(fill="x")
+        self.status_label = tk.Label(status, text="● 已停止", bg="#1f2d3d", fg="#ff9f9f",
+                                     font=("Segoe UI", 11))
+        self.status_label.pack(side="left", padx=12, pady=(0, 8))
+        self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg="#1f2d3d", fg="#9fd8b4",
+                                   font=("Segoe UI", 11))
+        self.last_label.pack(side="left", padx=6, pady=(0, 8))
+
+        # ----- feed -----
+        feed_wrap = tk.Frame(root, bg="#8fa8c8")
+        feed_wrap.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(feed_wrap, bg="#8fa8c8", highlightthickness=0)
+        scroll = ttk.Scrollbar(feed_wrap, orient="vertical", command=self.canvas.yview)
+        self.feed = tk.Frame(self.canvas, bg="#8fa8c8")
+        self.feed.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.create_window((0, 0), window=self.feed, anchor="nw", width=480)
+        self.canvas.configure(yscrollcommand=scroll.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+        # ----- footer -----
+        footer = tk.Frame(root, bg="#f2f2f2")
+        footer.pack(fill="x")
+        tk.Label(footer, text="檢查間隔", bg="#f2f2f2").pack(side="left", padx=(10, 4), pady=8)
+        self.interval_var = tk.IntVar(value=int(self.settings.get("interval", 30)))
+        tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
+                   textvariable=self.interval_var).pack(side="left", pady=8)
+        tk.Label(footer, text="秒", bg="#f2f2f2").pack(side="left", padx=4, pady=8)
+        tk.Button(footer, text="🔔 測試通知", command=self.test_notify).pack(side="right", padx=10, pady=8)
+
+        self.add_card("Shopify Monitor 已就緒", "按「開始」後會依檢查間隔監測，補貨時在此顯示並通知 Discord。", "")
+        self.root.after(200, self._drain_events)
+
+    # ---------- cards ----------
+    def add_card(self, title, body, url=""):
+        tk = self.tk
+        card = tk.Frame(self.feed, bg="white", bd=1, relief="solid")
+        card.pack(fill="x", padx=12, pady=6)
+        tk.Label(card, text=title, bg="white", font=("Segoe UI", 12, "bold"),
+                 anchor="w").pack(fill="x", padx=10, pady=(8, 2))
+        lbl = tk.Label(card, text=body, bg="white", anchor="w", justify="left",
+                       wraplength=440, fg="#1a4f9c" if url else "black",
+                       cursor="hand2" if url else "")
+        lbl.pack(fill="x", padx=10, pady=(0, 8))
+        if url:
+            lbl.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+        self.canvas.yview_moveto(1.0)
+
+    # ---------- monitoring ----------
+    def webhook(self):
+        return (self.settings.get("webhook_url") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
+
+    def toggle(self):
+        if self.thread and self.thread.is_alive():
+            self.stop_flag.set()
+            self.btn_toggle.config(text="▶ 開始", bg="#2ecc71")
+            self.status_label.config(text="● 已停止", fg="#ff9f9f")
+        else:
+            self.stop_flag.clear()
+            self.thread = threading.Thread(target=self._loop, daemon=True)
+            self.thread.start()
+            self.btn_toggle.config(text="⏹ 停止", bg="#e74c3c")
+            self.status_label.config(text="● 監測中", fg="#7dff9a")
+
+    def _loop(self):
+        while not self.stop_flag.is_set():
+            lines = []
+            try:
+                config = core.load_config(self.config_path)
+                state = core.load_json(self.state_path, {})
+                state = core.check_once(config, state, self.webhook(), log=lines.append)
+                core.save_json(self.state_path, state)
+            except Exception as e:  # noqa: BLE001
+                lines.append(f"錯誤：{e}")
+            self.events.put(("checked", datetime.now().strftime("%H:%M:%S")))
+            for line in lines:
+                if "補貨!" in line:
+                    self.events.put(("restock", line.strip()))
+            interval = max(30, int(self.interval_var.get()))
+            self.settings["interval"] = interval
+            save_settings(self.settings)
+            self.stop_flag.wait(interval)
+
+    def _drain_events(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == "checked":
+                    self.last_label.config(text=f"上次檢查 {payload}")
+                elif kind == "restock":
+                    self.add_card("補貨通知　skylrk.com", payload, "https://skylrk.com")
+                elif kind == "info":
+                    self.add_card("Shopify Monitor", payload, "")
+        except queue.Empty:
+            pass
+        self.root.after(200, self._drain_events)
+
+    # ---------- actions ----------
+    def test_notify(self):
+        hook = self.webhook()
+        if not hook:
+            self.add_card("測試通知", "尚未設定 Discord Webhook，請到「設定」貼上 Webhook URL。", "")
+            return
+
+        def work():
+            try:
+                ok = core.send_status_discord(hook, "skylrk.com", ["測試通知：監測程式運作正常。"], title="測試通知")
+                msg = "☑ 測試通知已送到 Discord" if ok else "測試通知失敗（Webhook 回應異常）"
+            except Exception as e:  # noqa: BLE001
+                msg = f"測試通知失敗：{e}"
+            self.events.put(("info", msg))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def open_settings(self):
+        tk = self.tk
+        win = tk.Toplevel(self.root)
+        win.title("設定")
+        win.geometry("460x420")
+        tk.Label(win, text="Discord Webhook URL（只存在本機 settings.json）").pack(anchor="w", padx=10, pady=(10, 2))
+        hook_var = tk.StringVar(value=self.settings.get("webhook_url", ""))
+        tk.Entry(win, textvariable=hook_var, width=56).pack(padx=10)
+
+        tk.Label(win, text="監測商品（handle）").pack(anchor="w", padx=10, pady=(14, 2))
+        listbox = tk.Listbox(win, height=8)
+        listbox.pack(fill="x", padx=10)
+
+        def refresh():
+            listbox.delete(0, "end")
+            for t in core.load_config(self.config_path)["targets"]:
+                listbox.insert("end", t["handle"] + (f"（{t['label']}）" if t.get("label") else ""))
+
+        refresh()
+        add_var = tk.StringVar()
+        row = tk.Frame(win)
+        row.pack(fill="x", padx=10, pady=6)
+        tk.Entry(row, textvariable=add_var, width=38).pack(side="left")
+        tk.Label(win, text="貼上商品網址或 handle").pack(anchor="w", padx=10)
+
+        def do_add():
+            config = core.load_config(self.config_path)
+            try:
+                if core.add_target(config, add_var.get()):
+                    core.save_json(self.config_path, config)
+            except ValueError:
+                pass
+            add_var.set("")
+            refresh()
+
+        def do_remove():
+            sel = listbox.curselection()
+            if not sel:
+                return
+            handle = listbox.get(sel[0]).split("（")[0]
+            config = core.load_config(self.config_path)
+            if core.remove_target(config, handle):
+                core.save_json(self.config_path, config)
+            refresh()
+
+        def do_save():
+            self.settings["webhook_url"] = hook_var.get().strip()
+            save_settings(self.settings)
+            win.destroy()
+
+        tk.Button(row, text="新增", command=do_add).pack(side="left", padx=4)
+        tk.Button(row, text="移除選取", command=do_remove).pack(side="left", padx=4)
+        tk.Button(win, text="儲存設定", command=do_save).pack(pady=12)
+
+
+def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
+    import tkinter as tk
+
+    root = tk.Tk()
+    MonitorApp(root, config_path, state_path)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

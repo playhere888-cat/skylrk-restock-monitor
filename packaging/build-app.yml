@@ -1,0 +1,29 @@
+name: Build desktop app
+
+# Builds ShopifyMonitor.exe (Windows) and ShopifyMonitor.app (macOS) with PyInstaller.
+# To enable: copy this file to .github/workflows/build-app.yml in the repo
+# (GitHub web UI: Add file -> Create new file), then run it from the Actions tab.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+      - name: Build app
+        run: pyinstaller --onefile --windowed --name ShopifyMonitor app.py
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShopifyMonitor-${{ matrix.os }}
+          path: dist/*
