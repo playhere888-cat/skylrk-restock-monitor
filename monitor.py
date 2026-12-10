@@ -113,10 +113,10 @@ def send_discord(webhook_url: str, product: dict, variant: dict, store: str,
         return False
 
 
-def send_status_discord(webhook_url: str, store: str, lines: list) -> bool:
-    """One-time startup summary so the user can confirm Discord delivery works."""
+def send_status_discord(webhook_url: str, store: str, lines: list, title: str = "監測啟動") -> bool:
+    """Startup / newly-added-targets summary so the user can confirm Discord delivery works."""
     embed = {
-        "title": f"監測啟動　{store}",
+        "title": f"{title}　{store}",
         "description": "\n".join(lines) or "（無監測目標）",
         "color": 0x3498DB,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -136,6 +136,7 @@ def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
     store = config.get("store", "skylrk.com")
     now = datetime.now(timezone.utc).isoformat()
     summary_lines = []
+    new_lines = []
     for target in config.get("targets", []):
         handle = target["handle"]
         wanted = target.get("variants", [])
@@ -152,7 +153,10 @@ def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
             color = target.get("label") or variant.get("title")
             label = f"{product.get('title')} / {color}"
             print(f"  - {label}: {'有貨' if available else '缺貨'}  價格 {fmt_price(variant.get('price'))}")
-            flipped = available and was is not True
+            # Alert only on a real restock flip (sold out -> available).
+            # A variant seen for the first time is baselined silently, so
+            # adding an in-stock product does not spam "restock" alerts.
+            flipped = available and was is False
             if flipped:
                 print(f"    -> 補貨! {label}")
                 if webhook_url:
@@ -164,11 +168,17 @@ def check_once(config: dict, state: dict, webhook_url: str | None) -> dict:
             state[key] = {"available": available, "title": variant.get("title"),
                           "price": variant.get("price"), "checked_at": now}
             product_url = f"https://{store}/products/{product.get('handle')}?variant={variant.get('id')}"
-            summary_lines.append(f"[{label}]({product_url})：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）")
+            line = f"[{label}]({product_url})：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）"
+            summary_lines.append(line)
+            if was is None:
+                new_lines.append(line)
     if webhook_url and not state.get("_status_sent"):
         if send_status_discord(webhook_url, store, summary_lines):
             state["_status_sent"] = {"sent_at": now}
             print("  -> Discord startup summary sent")
+    elif webhook_url and new_lines:
+        if send_status_discord(webhook_url, store, new_lines, title="新增監測"):
+            print("  -> Discord new-targets summary sent")
     return state
 
 
