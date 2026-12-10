@@ -48,35 +48,57 @@ class MonitorApp:
         self.stop_flag = threading.Event()
         self.thread = None
 
-        root.title("Shopify Monitor")
+        # SKYLRK-inspired palette: paper white, ink black, pastel product colors
+        self.PAPER = "#FBFAF6"
+        self.INK = "#111111"
+        self.MUTED = "#8A8578"
+        self.LINE = "#E5E0D5"
+        self.ACCENTS = ["#EF9CC2", "#4083C7", "#3BAB46", "#E8D9A8"]  # PASTEL / LAKE / FROG / PAPER
+        self._accent_i = 0
+        SERIF = "Times New Roman"
+        SANS = "Segoe UI"
+
+        root.title("SKYLRK Monitor")
         root.geometry("520x720")
-        root.configure(bg="#8fa8c8")
+        root.configure(bg=self.PAPER)
 
         # ----- header -----
-        header = tk.Frame(root, bg="#1f2d3d")
+        header = tk.Frame(root, bg=self.PAPER)
         header.pack(fill="x")
-        tk.Label(header, text="🐱 Shopify Monitor", bg="#1f2d3d", fg="white",
-                 font=("Segoe UI", 16, "bold")).pack(side="left", padx=12, pady=(8, 0))
-        self.btn_settings = tk.Button(header, text="⚙ 設定", command=self.open_settings)
-        self.btn_settings.pack(side="right", padx=6, pady=10)
-        self.btn_toggle = tk.Button(header, text="▶ 開始", bg="#2ecc71", fg="white",
-                                    font=("Segoe UI", 11, "bold"), command=self.toggle)
-        self.btn_toggle.pack(side="right", padx=6, pady=10)
-        status = tk.Frame(root, bg="#1f2d3d")
+        brand = tk.Frame(header, bg=self.PAPER)
+        brand.pack(side="left", padx=16, pady=(14, 0))
+        tk.Label(brand, text="SKYLRK", bg=self.PAPER, fg=self.INK,
+                 font=(SERIF, 26, "bold")).pack(anchor="w")
+        tk.Label(brand, text="R E S T O C K   M O N I T O R", bg=self.PAPER, fg=self.MUTED,
+                 font=(SANS, 8)).pack(anchor="w", pady=(0, 2))
+        dots = tk.Frame(brand, bg=self.PAPER)
+        dots.pack(anchor="w", pady=(2, 10))
+        for c in self.ACCENTS:
+            tk.Label(dots, text="●", bg=self.PAPER, fg=c, font=(SANS, 10)).pack(side="left", padx=(0, 3))
+        self.btn_settings = tk.Button(header, text="設定", bg=self.PAPER, fg=self.INK,
+                                      relief="solid", bd=1, font=(SANS, 10),
+                                      command=self.open_settings)
+        self.btn_settings.pack(side="right", padx=(4, 16), pady=16)
+        self.btn_toggle = tk.Button(header, text="開始監測", bg=self.INK, fg="white",
+                                    relief="flat", font=(SANS, 11, "bold"), command=self.toggle)
+        self.btn_toggle.pack(side="right", padx=4, pady=16)
+        tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
+        status = tk.Frame(root, bg=self.PAPER)
         status.pack(fill="x")
-        self.status_label = tk.Label(status, text="● 已停止", bg="#1f2d3d", fg="#ff9f9f",
-                                     font=("Segoe UI", 11))
-        self.status_label.pack(side="left", padx=12, pady=(0, 8))
-        self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg="#1f2d3d", fg="#9fd8b4",
-                                   font=("Segoe UI", 11))
-        self.last_label.pack(side="left", padx=6, pady=(0, 8))
+        self.status_label = tk.Label(status, text="● 已停止", bg=self.PAPER, fg="#C0392B",
+                                     font=(SANS, 10))
+        self.status_label.pack(side="left", padx=16, pady=6)
+        self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg=self.PAPER, fg=self.MUTED,
+                                   font=(SANS, 10))
+        self.last_label.pack(side="left", padx=6, pady=6)
+        tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
 
         # ----- feed -----
-        feed_wrap = tk.Frame(root, bg="#8fa8c8")
+        feed_wrap = tk.Frame(root, bg=self.PAPER)
         feed_wrap.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(feed_wrap, bg="#8fa8c8", highlightthickness=0)
+        self.canvas = tk.Canvas(feed_wrap, bg=self.PAPER, highlightthickness=0)
         scroll = ttk.Scrollbar(feed_wrap, orient="vertical", command=self.canvas.yview)
-        self.feed = tk.Frame(self.canvas, bg="#8fa8c8")
+        self.feed = tk.Frame(self.canvas, bg=self.PAPER)
         self.feed.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.create_window((0, 0), window=self.feed, anchor="nw", width=480)
         self.canvas.configure(yscrollcommand=scroll.set)
@@ -84,33 +106,42 @@ class MonitorApp:
         scroll.pack(side="right", fill="y")
 
         # ----- footer -----
-        footer = tk.Frame(root, bg="#f2f2f2")
+        tk.Frame(root, bg=self.LINE, height=1).pack(fill="x")
+        footer = tk.Frame(root, bg=self.PAPER)
         footer.pack(fill="x")
-        tk.Label(footer, text="檢查間隔", bg="#f2f2f2").pack(side="left", padx=(10, 4), pady=8)
+        tk.Label(footer, text="檢查間隔", bg=self.PAPER, fg=self.INK).pack(side="left", padx=(16, 4), pady=10)
         self.interval_var = tk.IntVar(value=int(self.settings.get("interval", 30)))
         tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
-                   textvariable=self.interval_var).pack(side="left", pady=8)
-        tk.Label(footer, text="秒", bg="#f2f2f2").pack(side="left", padx=4, pady=8)
+                   textvariable=self.interval_var).pack(side="left", pady=10)
+        tk.Label(footer, text="秒", bg=self.PAPER, fg=self.INK).pack(side="left", padx=4, pady=10)
         self.auto_open_var = tk.BooleanVar(value=bool(self.settings.get("auto_open_checkout", True)))
-        tk.Checkbutton(footer, text="補貨自動開啟結帳頁", bg="#f2f2f2",
+        tk.Checkbutton(footer, text="補貨自動開啟結帳頁", bg=self.PAPER, fg=self.INK,
                        variable=self.auto_open_var,
-                       command=self._save_auto_open).pack(side="left", padx=6, pady=8)
-        tk.Button(footer, text="🔔 測試通知", command=self.test_notify).pack(side="right", padx=10, pady=8)
+                       command=self._save_auto_open).pack(side="left", padx=6, pady=10)
+        tk.Button(footer, text="測試通知", bg=self.INK, fg="white", relief="flat",
+                  command=self.test_notify).pack(side="right", padx=16, pady=10)
 
-        self.add_card("Shopify Monitor 已就緒", "按「開始」後會依檢查間隔監測，補貨時在此顯示並通知 Discord。", "")
+        self.add_card("SKYLRK Monitor 已就緒", "按「開始監測」後會依檢查間隔監測 skylrk.com，補貨或上新時在此顯示並通知 Discord。", "")
         self.root.after(200, self._drain_events)
 
     # ---------- cards ----------
     def add_card(self, title, body, url=""):
         tk = self.tk
-        card = tk.Frame(self.feed, bg="white", bd=1, relief="solid")
-        card.pack(fill="x", padx=12, pady=6)
-        tk.Label(card, text=title, bg="white", font=("Segoe UI", 12, "bold"),
-                 anchor="w").pack(fill="x", padx=10, pady=(8, 2))
-        lbl = tk.Label(card, text=body, bg="white", anchor="w", justify="left",
-                       wraplength=440, fg="#1a4f9c" if url else "black",
+        accent = self.ACCENTS[self._accent_i % len(self.ACCENTS)]
+        self._accent_i += 1
+        card = tk.Frame(self.feed, bg="white", highlightbackground=self.LINE,
+                        highlightthickness=1)
+        card.pack(fill="x", padx=16, pady=6)
+        tk.Frame(card, bg=accent, width=5).pack(side="left", fill="y")
+        inner = tk.Frame(card, bg="white")
+        inner.pack(side="left", fill="both", expand=True)
+        tk.Label(inner, text=title, bg="white", fg=self.INK,
+                 font=("Times New Roman", 13, "bold"),
+                 anchor="w").pack(fill="x", padx=12, pady=(10, 2))
+        lbl = tk.Label(inner, text=body, bg="white", anchor="w", justify="left",
+                       wraplength=420, fg="#4083C7" if url else "#444444",
                        cursor="hand2" if url else "")
-        lbl.pack(fill="x", padx=10, pady=(0, 8))
+        lbl.pack(fill="x", padx=12, pady=(0, 10))
         if url:
             lbl.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
         self.canvas.yview_moveto(1.0)
@@ -122,14 +153,14 @@ class MonitorApp:
     def toggle(self):
         if self.thread and self.thread.is_alive():
             self.stop_flag.set()
-            self.btn_toggle.config(text="▶ 開始", bg="#2ecc71")
-            self.status_label.config(text="● 已停止", fg="#ff9f9f")
+            self.btn_toggle.config(text="開始監測", bg=self.INK)
+            self.status_label.config(text="● 已停止", fg="#C0392B")
         else:
             self.stop_flag.clear()
             self.thread = threading.Thread(target=self._loop, daemon=True)
             self.thread.start()
-            self.btn_toggle.config(text="⏹ 停止", bg="#e74c3c")
-            self.status_label.config(text="● 監測中", fg="#7dff9a")
+            self.btn_toggle.config(text="停止", bg="#C0392B")
+            self.status_label.config(text="● 監測中", fg="#3BAB46")
 
     def _loop(self):
         while not self.stop_flag.is_set():
@@ -203,14 +234,17 @@ class MonitorApp:
         tk = self.tk
         win = tk.Toplevel(self.root)
         win.title("設定")
-        win.geometry("460x420")
-        tk.Label(win, text="Discord Webhook URL（只存在本機 settings.json）").pack(anchor="w", padx=10, pady=(10, 2))
+        win.geometry("460x440")
+        win.configure(bg=self.PAPER)
+        tk.Label(win, text="SKYLRK", bg=self.PAPER, fg=self.INK,
+                 font=("Times New Roman", 18, "bold")).pack(anchor="w", padx=14, pady=(12, 0))
+        tk.Label(win, text="Discord Webhook URL（只存在本機 settings.json）", bg=self.PAPER, fg=self.INK).pack(anchor="w", padx=14, pady=(10, 2))
         hook_var = tk.StringVar(value=self.settings.get("webhook_url", ""))
-        tk.Entry(win, textvariable=hook_var, width=56).pack(padx=10)
+        tk.Entry(win, textvariable=hook_var, width=56).pack(padx=14)
 
-        tk.Label(win, text="監測商品（handle）").pack(anchor="w", padx=10, pady=(14, 2))
-        listbox = tk.Listbox(win, height=8)
-        listbox.pack(fill="x", padx=10)
+        tk.Label(win, text="監測商品（handle）", bg=self.PAPER, fg=self.INK).pack(anchor="w", padx=14, pady=(14, 2))
+        listbox = tk.Listbox(win, height=8, bg="white", highlightbackground=self.LINE, highlightthickness=1)
+        listbox.pack(fill="x", padx=14)
 
         def refresh():
             listbox.delete(0, "end")
@@ -219,10 +253,10 @@ class MonitorApp:
 
         refresh()
         add_var = tk.StringVar()
-        row = tk.Frame(win)
-        row.pack(fill="x", padx=10, pady=6)
+        row = tk.Frame(win, bg=self.PAPER)
+        row.pack(fill="x", padx=14, pady=6)
         tk.Entry(row, textvariable=add_var, width=38).pack(side="left")
-        tk.Label(win, text="貼上商品網址或 handle").pack(anchor="w", padx=10)
+        tk.Label(win, text="貼上商品頁網址（/products/...）或 handle", bg=self.PAPER, fg=self.MUTED).pack(anchor="w", padx=14)
 
         def do_add():
             from tkinter import messagebox
@@ -259,9 +293,9 @@ class MonitorApp:
             save_settings(self.settings)
             win.destroy()
 
-        tk.Button(row, text="新增", command=do_add).pack(side="left", padx=4)
-        tk.Button(row, text="移除選取", command=do_remove).pack(side="left", padx=4)
-        tk.Button(win, text="儲存設定", command=do_save).pack(pady=12)
+        tk.Button(row, text="新增", bg=self.INK, fg="white", relief="flat", command=do_add).pack(side="left", padx=4)
+        tk.Button(row, text="移除選取", bg=self.PAPER, fg=self.INK, relief="solid", bd=1, command=do_remove).pack(side="left", padx=4)
+        tk.Button(win, text="儲存設定", bg=self.INK, fg="white", relief="flat", command=do_save).pack(pady=14)
 
 
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
