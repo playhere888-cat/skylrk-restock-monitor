@@ -188,8 +188,11 @@ def _post_webhook(webhook_url, payload):
         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return 200 <= resp.status < 300
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return 200 <= resp.status < 300
+    except Exception:  # noqa: BLE001 - webhook failures must never crash monitoring
+        return False
 
 
 def product_image(product):
@@ -314,13 +317,25 @@ def check_once(config, state, webhook_url, log=print):
         for h in state.get("_auto_handles", [])
         if h not in config_handles
     ]
+    # Fetch all products concurrently; process sequentially for deterministic state.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch(t):
+        try:
+            return t["handle"], fetch_product_json(store, t["handle"], currency=currency), None
+        except Exception as e:  # noqa: BLE001
+            return t["handle"], None, e
+
+    fetched = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for handle, product, err in pool.map(_fetch, effective_targets):
+            fetched[handle] = (product, err)
     for target in effective_targets:
         handle = target["handle"]
         log(f"[{now}] Checking {store}/products/{handle} ...")
-        try:
-            product = fetch_product_json(store, handle, currency=currency)
-        except Exception as e:  # noqa: BLE001
-            log(f"  ! fetch failed: {e}")
+        product, err = fetched.get(handle, (None, None))
+        if err is not None or product is None:
+            log(f"  ! fetch failed: {err}")
             continue
         img = product_image(product)
         if img:

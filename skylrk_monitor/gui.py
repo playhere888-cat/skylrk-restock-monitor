@@ -2401,6 +2401,8 @@ class MonitorApp:
         footer.pack(fill="x")
         tk.Label(footer, text="檢查間隔", bg=self.PAPER, fg=self.INK).pack(side="left", padx=(16, 4), pady=10)
         self.interval_var = tk.IntVar(value=int(self.settings.get("interval", 30)))
+        self._interval = max(30, int(self.settings.get("interval", 30)))
+        self.interval_var.trace_add("write", lambda *a: setattr(self, "_interval", max(30, int(self.interval_var.get() or 30))))
         tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
                    textvariable=self.interval_var).pack(side="left", pady=10)
         tk.Label(footer, text="秒", bg=self.PAPER, fg=self.INK).pack(side="left", padx=4, pady=10)
@@ -2500,7 +2502,7 @@ class MonitorApp:
                     parts = s.split(" ", 3)
                     if len(parts) == 4:
                         self.events.put(("new", (parts[1], parts[2], "1", parts[3])))
-            interval = max(30, int(self.interval_var.get()))
+            interval = self._interval  # plain attr: tk vars are not thread-safe
             self.settings["interval"] = interval
             save_settings(self.settings)
             self.stop_flag.wait(interval)
@@ -2606,7 +2608,13 @@ class MonitorApp:
             refresh()
 
         def do_save():
-            self.settings["webhook_url"] = hook_var.get().strip()
+            from tkinter import messagebox
+
+            hook = hook_var.get().strip()
+            if hook and "discord.com/api/webhooks/" not in hook:
+                messagebox.showwarning("Webhook 格式不對", "這看起來不是 Discord Webhook 網址（應包含 discord.com/api/webhooks/）。", parent=win)
+                return
+            self.settings["webhook_url"] = hook
             save_settings(self.settings)
             win.destroy()
 
