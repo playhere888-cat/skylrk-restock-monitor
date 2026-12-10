@@ -1,1 +1,98 @@
-{"currency":"USD","store":"skylrk.com","targets":[{"handle":"in-ear-wired-earbuds","label":"PAPER","note":"LED IN-EAR WIRED EARBUDS","variants":[]},{"handle":"in-ear-wired-earbuds-1","label":"FROG","note":"LED IN-EAR WIRED EARBUDS","variants":[]},{"handle":"in-ear-wired-earbuds-2","label":"PASTEL","note":"LED IN-EAR WIRED EARBUDS","variants":[]},{"handle":"in-ear-wired-earbuds-3","label":"LAKE","note":"LED IN-EAR WIRED EARBUDS","variants":[]}]}
+{
+  "currency": "USD",
+  "store": "skylrk.com",
+  "targets": [
+    {
+      "handle": "in-ear-wired-earbuds",
+      "label": "PAPER",
+      "note": "LED IN-EAR WIRED EARBUDS",
+      "variants": []
+    },
+    {
+      "handle": "in-ear-wired-earbuds-1",
+      "label": "FROG",
+      "note": "LED IN-EAR WIRED EARBUDS",
+      "variants": []
+    },
+    {
+      "handle": "in-ear-wired-earbuds-2",
+      "label": "PASTEL",
+      "note": "LED IN-EAR WIRED EARBUDS",
+      "variants": []
+    },
+    {
+      "handle": "in-ear-wired-earbuds-3",
+      "label": "LAKE",
+      "note": "LED IN-EAR WIRED EARBUDS",
+      "variants": []
+    },
+    {
+      "handle": "hoodie-2",
+      "variants": []
+    },
+    {
+      "handle": "boxer-brief-3-pack-3",
+      "variants": []
+    },
+    {
+      "handle": "domo",
+      "variants": [],
+      "label": "DOMO (S)"
+    },
+    {
+      "handle": "domo-spa",
+      "variants": [],
+      "label": "DOMO (S)"
+    },
+    {
+      "handle": "domo-puff",
+      "variants": [],
+      "label": "DOMO (S)"
+    },
+    {
+      "handle": "domo-factory",
+      "variants": [],
+      "label": "DOMO (S)"
+    },
+    {
+      "handle": "domo-m-powder",
+      "variants": [],
+      "label": "DOMO (M)"
+    },
+    {
+      "handle": "domo-m-jet",
+      "variants": [],
+      "label": "DOMO (M)"
+    },
+    {
+      "handle": "domo-m-frog",
+      "variants": [],
+      "label": "DOMO (M)"
+    },
+    {
+      "handle": "juice-i",
+      "variants": [],
+      "label": "JUICE"
+    },
+    {
+      "handle": "juice-i-1",
+      "variants": [],
+      "label": "JUICE"
+    },
+    {
+      "handle": "juice-i-2",
+      "variants": [],
+      "label": "JUICE"
+    },
+    {
+      "handle": "usb-c-charging-cable",
+      "variants": [],
+      "label": "USB-C"
+    },
+    {
+      "handle": "lightning-charging-cable",
+      "variants": [],
+      "label": "Lightning"
+    }
+  ]
+}
