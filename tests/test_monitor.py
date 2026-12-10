@@ -18,6 +18,7 @@ MOCK = {
 def test_baseline_flip_and_dedupe():
     current = {"mock": copy.deepcopy(MOCK)}
     core.fetch_product_json = lambda store, handle: current["mock"]
+    core.fetch_catalog = lambda store: [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": []}]
     sent, status_sent = [], []
     core.send_discord = lambda *a, **k: sent.append(a) or True
     core.send_status_discord = lambda *a, **k: status_sent.append(a) or True
@@ -38,6 +39,30 @@ def test_baseline_flip_and_dedupe():
     assert core.fmt_price(87900) == "879.00"
 
 
+def test_new_product_detection():
+    catalog = {"items": [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": [{"id": 1, "price": "25.00", "available": False}]}]}
+    core.fetch_catalog = lambda store: catalog["items"]
+    core.fetch_product_json = lambda store, handle: {"title": handle, "handle": handle, "variants": [{"id": 9, "title": "X", "price": 1000, "available": False}]}
+    new_sent = []
+    core.send_new_product_discord = lambda *a, **k: new_sent.append(a) or True
+    core.send_discord = lambda *a, **k: True
+    core.send_status_discord = lambda *a, **k: True
+    config = {"store": "skylrk.com", "targets": [{"handle": "in-ear-wired-earbuds", "variants": []}]}
+    hook = "https://example.invalid/hook"
+
+    state = core.check_once(config, {}, hook, log=lambda *a: None)
+    assert len(new_sent) == 0, "first catalog sighting is a silent baseline"
+
+    catalog["items"].append({"handle": "brand-new", "title": "NEW THING", "variants": [{"id": 2, "price": "50.00", "available": True}]})
+    state = core.check_once(config, state, hook, log=lambda *a: None)
+    assert len(new_sent) == 1, "new handle -> 1 上新通知"
+    assert "brand-new" in state.get("_auto_handles", []), "new product auto-added to restock monitoring"
+    assert "brand-new:9" in state, "auto-added product is stock-checked in the same run"
+
+    state = core.check_once(config, state, hook, log=lambda *a: None)
+    assert len(new_sent) == 1, "known product does not re-alert"
+
+
 def test_targets_and_parsing():
     assert core.parse_handle("https://skylrk.com/products/domo?variant=1") == "domo"
     assert core.parse_handle("domo-m-frog") == "domo-m-frog"
@@ -46,9 +71,10 @@ def test_targets_and_parsing():
     assert core.add_target(config, "domo") is False, "duplicate add is a no-op"
     assert core.remove_target(config, "domo") is True
     assert config["targets"] == []
-    print("OK: baseline, flip detection, dedupe, price formatting, target management")
+    print("OK: baseline, flip detection, dedupe, price formatting, target management, new-product alerts")
 
 
 if __name__ == "__main__":
     test_baseline_flip_and_dedupe()
+    test_new_product_detection()
     test_targets_and_parsing()

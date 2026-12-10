@@ -97,6 +97,31 @@ def fmt_price(cents):
     return f"{(cents or 0) / 100:,.2f}"
 
 
+def fetch_catalog(store, max_pages=5):
+    """All products in the store's public catalog (/products.json)."""
+    products = []
+    for page in range(1, max_pages + 1):
+        url = f"https://{store}/products.json?limit=250&page={page}"
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            batch = json.loads(resp.read().decode("utf-8")).get("products", [])
+        if not batch:
+            break
+        products.extend(batch)
+    return products
+
+
+def catalog_price_cents(product):
+    prices = []
+    for v in product.get("variants", []):
+        p = v.get("price")
+        try:
+            prices.append(int(round(float(p) * 100)))
+        except (TypeError, ValueError):
+            continue
+    return min(prices) if prices else 0
+
+
 def variant_label(target, variant):
     label = target.get("label")
     vtitle = variant.get("title") or "Default"
@@ -171,6 +196,31 @@ def send_discord(webhook_url, store, product, variant, currency="", label=None):
     return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
 
 
+def send_new_product_discord(webhook_url, store, product, currency=""):
+    handle = product.get("handle")
+    product_url = f"https://{store}/products/{handle}"
+    variants = product.get("variants", [])
+    avail = [v for v in variants if v.get("available")]
+    price_text = fmt_price(catalog_price_cents(product)) + (f" {currency}" if currency else "")
+    desc = f"[{product.get('title', 'Product')}]({product_url})"
+    if avail:
+        desc += f"\n[加入購物車](https://{store}/cart/{avail[0].get('id')}:1)"
+    stock = f"有貨 {len(avail)}/{len(variants)} 款式" if variants else "尚無款式資訊"
+    embed = {
+        "title": f"上新通知　{store}",
+        "url": product_url,
+        "description": desc,
+        "color": 0xF1C40F,
+        "fields": [
+            {"name": "價格", "value": price_text, "inline": True},
+            {"name": "庫存", "value": stock, "inline": True},
+            {"name": "網站", "value": product_url, "inline": False},
+        ],
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
+
+
 def send_status_discord(webhook_url, store, lines, title="監測啟動"):
     """Startup / newly-added-targets summary so the user can confirm Discord delivery works."""
     embed = {
@@ -189,7 +239,46 @@ def check_once(config, state, webhook_url, log=print):
     currency = config.get("currency", "")
     now = datetime.now(timezone.utc).isoformat()
     summary_lines, new_lines = [], []
-    for target in config["targets"]:
+
+    # --- new-product (上新) detection ---
+    # Baseline the catalog silently the first time; afterwards any handle
+    # not seen before triggers an 上新通知 and is auto-added to restock
+    # monitoring via state["_auto_handles"].
+    try:
+        catalog = fetch_catalog(store)
+    except Exception as e:  # noqa: BLE001
+        log(f"  ! catalog fetch failed: {e}")
+        catalog = []
+    if catalog:
+        handles = [p.get("handle") for p in catalog if p.get("handle")]
+        known = state.get("_known_products")
+        if known is None:
+            state["_known_products"] = sorted(set(handles))
+            log(f"  -> catalog baseline recorded ({len(handles)} products)")
+        else:
+            auto = state.setdefault("_auto_handles", [])
+            for product in catalog:
+                h = product.get("handle")
+                if h and h not in known:
+                    log(f"  -> 上新! {product.get('title')} ({h})")
+                    if webhook_url:
+                        try:
+                            ok = send_new_product_discord(webhook_url, store, product, currency)
+                            log(f"    -> Discord: {'sent' if ok else 'failed'}")
+                        except Exception as e:  # noqa: BLE001
+                            log(f"    -> Discord error: {e}")
+                    known.append(h)
+                    if h not in auto:
+                        auto.append(h)
+            state["_known_products"] = sorted(set(known))
+
+    config_handles = {t["handle"] for t in config["targets"]}
+    effective_targets = list(config["targets"]) + [
+        {"handle": h, "variants": []}
+        for h in state.get("_auto_handles", [])
+        if h not in config_handles
+    ]
+    for target in effective_targets:
         handle = target["handle"]
         log(f"[{now}] Checking {store}/products/{handle} ...")
         try:

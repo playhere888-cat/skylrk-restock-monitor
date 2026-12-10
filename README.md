@@ -8,6 +8,9 @@
 Shopify 商店公開商品 JSON：`https://skylrk.com/products/<handle>.js`，
 每個 variant 有 `available`（是否有貨）與 `price`（分）。
 機器人定時抓取、和上次狀態比對，只在「缺貨變有貨」時通知一次，不洗版。
+同時也會比對商店公開目錄（`/products.json`）：第一次先建立基準，
+之後出現新商品會發「上新通知」（附價格、庫存、商品頁與加入購物車連結），
+並自動把新商品加入補貨監測。
 
 目前監測目標（`config.json` 可改）：`LED IN-EAR WIRED EARBUDS` 的 4 個顏色。
 注意：SKYLRK 把每個顏色做成獨立商品頁，不是同一商品的 variant，所以要分開監測 4 個 handle：
