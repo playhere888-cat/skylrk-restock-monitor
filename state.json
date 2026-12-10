@@ -25,5 +25,217 @@
   },
   "_status_sent": {
     "sent_at": "2026-12-10T05:41:31.027093+00:00"
+  },
+  "_known_products": [
+    "boxer-brief-3-pack-3",
+    "domo",
+    "domo-factory",
+    "domo-m-frog",
+    "domo-m-jet",
+    "domo-m-powder",
+    "domo-powder",
+    "domo-puff",
+    "domo-spa",
+    "hoodie-2",
+    "in-ear-wired-earbuds",
+    "in-ear-wired-earbuds-1",
+    "in-ear-wired-earbuds-2",
+    "in-ear-wired-earbuds-3",
+    "juice-i",
+    "juice-i-1",
+    "juice-i-2",
+    "lightning-charging-cable",
+    "reverse-sweats-2",
+    "reverse-sweats-4",
+    "superweight-zip-hoodie",
+    "superweight-zip-hoodie-berry",
+    "superweight-zip-hoodie-fern",
+    "superweight-zip-hoodie-sea",
+    "usb-c-charging-cable"
+  ],
+  "in-ear-wired-earbuds:46444586926259": {
+    "available": false,
+    "price": 2500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "in-ear-wired-earbuds-1:46444588302515": {
+    "available": false,
+    "price": 2500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "in-ear-wired-earbuds-2:46444593348787": {
+    "available": false,
+    "price": 2500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "in-ear-wired-earbuds-3:46444595806387": {
+    "available": false,
+    "price": 2500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773006515": {
+    "available": true,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773039283": {
+    "available": true,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773072051": {
+    "available": false,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773104819": {
+    "available": false,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773137587": {
+    "available": false,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "hoodie-2:46230773170355": {
+    "available": false,
+    "price": 14000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250970644659": {
+    "available": true,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250973757619": {
+    "available": true,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250973790387": {
+    "available": true,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250973823155": {
+    "available": true,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250973855923": {
+    "available": true,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "boxer-brief-3-pack-3:46250973888691": {
+    "available": false,
+    "price": 4500,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo:45671033372851": {
+    "available": false,
+    "price": 9900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-spa:46444583846067": {
+    "available": false,
+    "price": 9900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-puff:46444584304819": {
+    "available": false,
+    "price": 9900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-factory:46444585615539": {
+    "available": false,
+    "price": 9900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-m-powder:46563323347123": {
+    "available": false,
+    "price": 19900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-m-jet:46563323314355": {
+    "available": false,
+    "price": 19900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "domo-m-frog:46444675072179": {
+    "available": false,
+    "price": 19900,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i:45447734132915": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i:45447734165683": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i:45447734198451": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i:46565528535219": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i-1:45671094321331": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "juice-i-2:45671099334835": {
+    "available": false,
+    "price": 6000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "usb-c-charging-cable:46563323412659": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "usb-c-charging-cable:46563323445427": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "usb-c-charging-cable:46563323478195": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "usb-c-charging-cable:46563323510963": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "lightning-charging-cable:46563323543731": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "lightning-charging-cable:46563323576499": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "lightning-charging-cable:46563323609267": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
+  },
+  "lightning-charging-cable:46563323642035": {
+    "available": false,
+    "price": 2000,
+    "checked_at": "2026-12-10T05:55:55.840651+00:00"
   }
 }
