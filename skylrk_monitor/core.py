@@ -306,6 +306,8 @@ def check_once(config, state, webhook_url, log=print):
         img = product_image(product)
         if img:
             state.setdefault("_images", {})[handle] = img
+        if product.get("title"):
+            state.setdefault("_titles", {})[handle] = product["title"]
         for variant in target_variants(target, product):
             key = f"{handle}:{variant.get('id')}"
             available = bool(variant.get("available"))
@@ -324,7 +326,8 @@ def check_once(config, state, webhook_url, log=print):
                         log(f"    -> Discord: {'sent' if ok else 'failed'}")
                     except Exception as e:  # noqa: BLE001
                         log(f"    -> Discord error: {e}")
-            state[key] = {"available": available, "price": variant.get("price"), "checked_at": now}
+            state[key] = {"available": available, "price": variant.get("price"),
+                          "title": variant.get("title") or label, "checked_at": now}
             product_url = f"https://{store}/products/{handle}?variant={variant.get('id')}"
             line = f"[{label}]({product_url})：{'有貨' if available else '缺貨'}（{fmt_price(variant.get('price'))}）"
             summary_lines.append(line)

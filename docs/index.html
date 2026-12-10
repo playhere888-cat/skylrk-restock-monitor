@@ -93,12 +93,13 @@ async function load() {
       } else {
         for (const [key, s] of Object.entries(state)) {
           if (!key.startsWith(t.handle + ":")) continue;
-          rows.push({ label: t.label || ("款式 " + key.split(":")[1]), id: key.split(":")[1], price: s.price, available: !!s.available });
+          const vlabel = s.title && s.title !== "Default Title" ? (t.label && t.label !== s.title ? t.label + " / " + s.title : s.title) : (t.label || ("款式 " + key.split(":")[1]));
+          rows.push({ label: vlabel, id: key.split(":")[1], price: s.price, available: !!s.available });
           if (s.checked_at > latest) latest = s.checked_at;
         }
       }
       if (!rows.length) continue;
-      const title = p?.title || t.label || t.handle;
+      const title = p?.title || (state._titles || {})[t.handle] || t.label || t.handle;
       const inRows = rows.filter(r => r.available);
       let img = p?.featured_image || state._images?.[t.handle] || "";
       if (img.startsWith("//")) img = "https:" + img;
