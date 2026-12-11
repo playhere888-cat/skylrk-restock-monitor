@@ -540,6 +540,13 @@ def check_once(config, state, webhook_url, log=print):
         if product.get("title"):
             state.setdefault("_titles", {})[handle] = product["title"]
         handle_seen_before = any(k.startswith(handle + ":") for k in state)
+        # Prune variant keys the store no longer lists for this product
+        # (variant removed/replaced), so phantom variants cannot linger
+        # in state or on the dashboard.
+        live_vids = {str(v.get("id")) for v in product.get("variants", [])}
+        for key in [k for k in state if k.startswith(handle + ":")]:
+            if key.split(":", 1)[1] not in live_vids:
+                del state[key]
         for variant in target_variants(target, product):
             key = f"{handle}:{variant.get('id')}"
             available = bool(variant.get("available"))

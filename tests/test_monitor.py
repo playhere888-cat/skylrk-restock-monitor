@@ -217,3 +217,12 @@ class DelistedAndPendingTests(unittest.TestCase):
         core._flush_pending(state, "hook", lambda *a: None)
         self.assertEqual(state["_pending"], [], "stale + corrupt dropped, fresh sent")
         self.assertEqual(len(self.sent), 1)
+
+    def test_vanished_variant_pruned(self):
+        core.fetch_catalog = lambda store, **k: []
+        core.fetch_product_json = lambda store, handle, **k: {"title": "T", "handle": handle, "variants": [{"id": 5, "title": "A", "price": 100, "available": False}]}
+        config = {"store": "skylrk.com", "targets": [{"handle": "h", "variants": []}]}
+        state = {"h:999": {"available": True, "price": 100, "checked_at": "x"}, "h:5": {"available": False, "price": 100, "checked_at": "x"}}
+        state = core.check_once(config, state, "hook", log=lambda *a: None)
+        self.assertNotIn("h:999", state, "variant no longer listed by the store is pruned")
+        self.assertIn("h:5", state)
