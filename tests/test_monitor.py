@@ -163,3 +163,57 @@ class MonitorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DelistedAndPendingTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = {name: getattr(core, name) for name in ("fetch_product_json", "fetch_catalog", "_send_payload", "send_status_discord")}
+        self.sent = []
+        core._send_payload = lambda hook, p: self.sent.append(p) or True
+        core.send_status_discord = lambda *a, **k: True
+
+    def tearDown(self):
+        for name, fn in self._orig.items():
+            setattr(core, name, fn)
+
+    def test_delisted_product_state_pruned(self):
+        import urllib.error
+        def gone(store, handle, **k):
+            raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        core.fetch_product_json = gone
+        core.fetch_catalog = lambda store, **k: []
+        config = {"store": "skylrk.com", "targets": [{"handle": "gone-handle", "variants": []}]}
+        state = {
+            "gone-handle:1": {"available": True, "price": 100, "checked_at": "x"},
+            "_titles": {"gone-handle": "GONE"}, "_images": {"gone-handle": "i"},
+            "_auto_handles": ["gone-handle"],
+        }
+        state = core.check_once(config, state, "hook", log=lambda *a: None)
+        self.assertNotIn("gone-handle:1", state)
+        self.assertNotIn("gone-handle", state.get("_titles", {}))
+        self.assertNotIn("gone-handle", state.get("_auto_handles", []))
+
+    def test_relisted_product_alerts_again(self):
+        catalog = {"items": [{"handle": "a", "title": "A", "variants": []}, {"handle": "b", "title": "B", "variants": [{"id": 1, "price": "1.00", "available": True}]}]}
+        core.fetch_catalog = lambda store, **k: catalog["items"]
+        core.fetch_product_json = lambda store, handle, **k: {"title": handle, "handle": handle, "variants": []}
+        config = {"store": "skylrk.com", "targets": []}
+        state = core.check_once(config, {}, "hook", log=lambda *a: None)  # baseline
+        catalog["items"] = [catalog["items"][0]]  # b delisted
+        state = core.check_once(config, state, "hook", log=lambda *a: None)
+        self.assertEqual(state["_known_products"], ["a"])
+        catalog["items"].append({"handle": "b", "title": "B", "variants": [{"id": 1, "price": "1.00", "available": True}]})
+        state = core.check_once(config, state, "hook", log=lambda *a: None)
+        self.assertEqual(len([p for p in self.sent if p["kind"] == "new"]), 1, "re-listed product alerts 上新 again")
+
+    def test_pending_expiry_and_corrupt_drop(self):
+        import time as _time
+        state = {"_pending": [
+            {"kind": "restock", "handle": "old", "queued_at": _time.time() - 8 * 86400, "attempts": 3, "next_retry": 0},
+            "garbage",
+            {"kind": "restock", "handle": "fresh", "queued_at": _time.time(), "attempts": 0, "next_retry": 0,
+             "store": "s", "title": "T", "variant_id": 1, "quantity": 1, "label": "L", "price": 100, "currency": "USD"},
+        ]}
+        core._flush_pending(state, "hook", lambda *a: None)
+        self.assertEqual(state["_pending"], [], "stale + corrupt dropped, fresh sent")
+        self.assertEqual(len(self.sent), 1)

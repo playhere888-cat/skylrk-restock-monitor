@@ -316,7 +316,7 @@ def _restock_payload(store, product, variant, currency="", label=None, quantity=
         "label": label or variant.get("title") or "Default",
         "price": variant.get("price"), "currency": currency,
         "quantity": sanitize_quantity(quantity), "image": product_image(product),
-        "attempts": 0, "next_retry": 0,
+        "attempts": 0, "next_retry": 0, "queued_at": time.time(),
     }
 
 
@@ -329,7 +329,7 @@ def _new_product_payload(store, product, currency=""):
         "price": catalog_price_cents(product), "currency": currency,
         "avail": len(avail), "total": len(variants),
         "first_vid": avail[0].get("id") if avail else None,
-        "image": product_image(product), "attempts": 0, "next_retry": 0,
+        "image": product_image(product), "attempts": 0, "next_retry": 0, "queued_at": time.time(),
     }
 
 
@@ -398,6 +398,15 @@ def _flush_pending(state, webhook_url, log):
     now_ts = time.time()
     remaining = []
     for p in pending:
+        if not isinstance(p, dict) or "kind" not in p:
+            continue  # corrupt entry: drop instead of retrying forever
+        queued_at = p.get("queued_at")
+        if not isinstance(queued_at, (int, float)):
+            p["queued_at"] = now_ts
+            queued_at = now_ts
+        if now_ts - queued_at > 7 * 86400:
+            log(f"    -> Discord: dropped stale queued alert ({p['kind']} {p.get('handle')})")
+            continue
         if p.get("next_retry", 0) > now_ts:
             remaining.append(p)
             continue
@@ -413,7 +422,7 @@ def _flush_pending(state, webhook_url, log):
             p["next_retry"] = now_ts + min(60 * (2 ** p["attempts"]), 1800)
             remaining.append(p)
             log(f"    -> Discord: failed, queued for retry #{p['attempts']} ({p['kind']} {p.get('handle')})")
-    state["_pending"] = remaining
+    state["_pending"] = remaining[-100:]  # cap: drop oldest beyond 100
 
 
 def send_status_discord(webhook_url, store, lines, title="監測啟動"):
@@ -479,7 +488,12 @@ def check_once(config, state, webhook_url, log=print):
                     known.append(h)
                     if h not in auto:
                         auto.append(h)
-            state["_known_products"] = sorted(set(known))
+            # Prune handles that left the catalog so a product that is
+            # removed and later re-listed alerts as 上新 again instead of
+            # being remembered forever. Config targets are untouched.
+            current = set(handles)
+            state["_known_products"] = sorted(current)
+            state["_auto_handles"] = [h for h in auto if h in current]
 
     config_handles = {t["handle"] for t in config["targets"]}
     effective_targets = list(config["targets"]) + [
@@ -505,7 +519,20 @@ def check_once(config, state, webhook_url, log=print):
         log(f"[{now}] Checking {store}/products/{handle} ...")
         product, err = fetched.get(handle, (None, None))
         if err is not None or product is None:
-            log(f"  ! fetch failed: {err}")
+            if isinstance(err, urllib.error.HTTPError) and err.code == 404:
+                # Product removed from the store: drop its stale state so
+                # the dashboard does not keep showing a delisted product.
+                # If it ever returns, it baselines silently like a new add.
+                for key in [k for k in state if k.startswith(handle + ":")]:
+                    del state[key]
+                for meta_key in ("_images", "_titles"):
+                    if isinstance(state.get(meta_key), dict):
+                        state[meta_key].pop(handle, None)
+                if handle in state.get("_auto_handles", []):
+                    state["_auto_handles"].remove(handle)
+                log(f"  ! {handle}: 商品已下架（404），已清除舊狀態")
+            else:
+                log(f"  ! fetch failed: {err}")
             continue
         img = product_image(product)
         if img:
