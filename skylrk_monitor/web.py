@@ -6,10 +6,26 @@ monitored products, and trigger a check without editing JSON by hand.
 """
 
 import html
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import core
+
+# One lock for checks and config mutations: concurrent POSTs must not
+# double-send Discord alerts or overwrite each other's config/state writes.
+_LOCK = threading.Lock()
+_ROWS_CACHE = {"at": 0.0, "rows": None}
+
+
+def _cached_rows(config):
+    now = time.time()
+    if _ROWS_CACHE["rows"] is not None and now - _ROWS_CACHE["at"] < 20:
+        return _ROWS_CACHE["rows"]
+    rows = core.status_rows(config)
+    _ROWS_CACHE.update(at=now, rows=rows)
+    return rows
 
 PAGE = """<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
 <title>SKYLRK 補貨監測</title><style>
@@ -32,7 +48,7 @@ form.inline{display:inline}input[type=text]{width:60%;padding:.45rem}button{padd
 
 def _rows_html(config):
     out = []
-    for r in core.status_rows(config):
+    for r in _cached_rows(config):
         if "error" in r:
             out.append(f"<tr><td>{html.escape(r['handle'])}</td><td colspan='4'>查詢失敗：{html.escape(r['error'])}</td>"
                        f"<td>{_remove_form(r['handle'])}</td></tr>")
@@ -41,7 +57,7 @@ def _rows_html(config):
         out.append(
             f"<tr><td>{html.escape(r['product'] or '')}</td><td>{html.escape(r['label'])}</td>"
             f"<td>{r['price']}</td><td>{stock}</td>"
-            f"<td><a href='{r['url']}'>商品頁</a> · <a href='{r['cart_url']}'>加入購物車</a></td>"
+            f"<td><a href='{r['url']}'>商品頁</a> · <a href='{r['cart_url']}'>直接結帳</a></td>"
             f"<td>{_remove_form(r['handle'])}</td></tr>"
         )
     return "\n".join(out) or "<tr><td colspan='6'>尚無監測目標</td></tr>"
@@ -77,18 +93,22 @@ def make_handler(config_path, state_path):
             length = int(self.headers.get("Content-Length") or 0)
             form = parse_qs(self.rfile.read(length).decode("utf-8")) if length else {}
             target = (form.get("target") or [""])[0]
-            config = core.load_config(config_path)
             try:
-                if path == "/add":
-                    if core.add_target(config, target):
-                        core.save_json(config_path, config)
-                elif path == "/remove":
-                    if core.remove_target(config, target):
-                        core.save_json(config_path, config)
-                elif path == "/check":
-                    core.run_check(config_path, state_path)
-                else:
-                    return self._send("Not found", 404)
+                with _LOCK:
+                    config = core.load_config(config_path)
+                    if path == "/add":
+                        if core.add_target(config, target):
+                            core.save_json(config_path, config)
+                            _ROWS_CACHE["rows"] = None
+                    elif path == "/remove":
+                        if core.remove_target(config, target):
+                            core.save_json(config_path, config)
+                            _ROWS_CACHE["rows"] = None
+                    elif path == "/check":
+                        core.run_check(config_path, state_path)
+                        _ROWS_CACHE["rows"] = None
+                    else:
+                        return self._send("Not found", 404)
             except ValueError as e:
                 return self._send(f"<p>{html.escape(str(e))}</p><p><a href='/'>返回</a></p>", 400)
             self.send_response(303)

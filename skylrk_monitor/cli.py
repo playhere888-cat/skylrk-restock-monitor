@@ -40,11 +40,17 @@ def main(argv=None):
     if cmd == "check":
         core.run_check(args.config, args.state)
     elif cmd == "watch":
-        print(f"Watching every {args.interval}s. Ctrl+C to stop.")
+        interval = max(5, args.interval)
+        if interval != args.interval:
+            print(f"間隔太短，改用 {interval} 秒（避免被商店限流）。")
+        print(f"Watching every {interval}s. Ctrl+C to stop.")
         try:
             while True:
-                core.run_check(args.config, args.state)
-                time.sleep(args.interval)
+                try:
+                    core.run_check(args.config, args.state)
+                except Exception as e:  # noqa: BLE001 - one bad round must not stop monitoring
+                    print(f"檢查失敗（下一輪重試）：{e}")
+                time.sleep(interval)
         except KeyboardInterrupt:
             print("Stopped.")
     elif cmd == "status":
@@ -57,13 +63,21 @@ def main(argv=None):
         for t in config["targets"]:
             print(f"- {t['handle']}" + (f"（{t['label']}）" if t.get("label") else ""))
     elif cmd == "add":
-        if core.add_target(config, args.target, args.label):
+        try:
+            added = core.add_target(config, args.target, args.label)
+        except ValueError as e:
+            sys.exit(str(e))
+        if added:
             core.save_json(args.config, config)
             print(f"已加入監測：{core.parse_handle(args.target)}")
         else:
             print("這個商品已在監測清單中")
     elif cmd == "remove":
-        if core.remove_target(config, args.target):
+        try:
+            removed = core.remove_target(config, args.target)
+        except ValueError as e:
+            sys.exit(str(e))
+        if removed:
             core.save_json(args.config, config)
             print(f"已移除：{core.parse_handle(args.target)}")
         else:
@@ -74,6 +88,8 @@ def main(argv=None):
             sys.exit("DISCORD_WEBHOOK_URL 未設定")
         ok = core.send_status_discord(hook, config["store"], ["這是一則測試訊息，監測程式運作正常。"], title="測試通知")
         print("sent" if ok else "failed")
+        if not ok:
+            sys.exit(1)
     elif cmd == "serve":
         from .web import serve
         serve(args.config, args.state, port=args.port)

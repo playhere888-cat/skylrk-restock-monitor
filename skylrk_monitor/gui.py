@@ -12,6 +12,7 @@ Package as a standalone app with PyInstaller (see README / packaging/).
 import json
 import os
 import queue
+import re
 import threading
 import time
 import webbrowser
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from . import core
 
-SETTINGS_PATH = core.ROOT / "settings.json"  # local only; listed in .gitignore
+SETTINGS_PATH = core.DATA_DIR / "settings.json"  # per-user data dir; survives app restarts
 
 SKY_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAggAAALQCAIAAAB68x92AAEAAElEQVR42tT9WZbkuJIEiEIQvv+vt4+3oV5KOaQ/SII6A6RZxM32"
@@ -2266,6 +2267,7 @@ SKY_PNG_B64 = (
 
 
 def load_settings():
+    core.migrate_legacy_file("settings.json")
     try:
         return json.loads(SETTINGS_PATH.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
@@ -2273,7 +2275,7 @@ def load_settings():
 
 
 def save_settings(data):
-    SETTINGS_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    core.save_json(SETTINGS_PATH, data)
 
 
 def _rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
@@ -2400,9 +2402,19 @@ class MonitorApp:
         footer = tk.Frame(root, bg=self.PAPER)
         footer.pack(fill="x")
         tk.Label(footer, text="檢查間隔", bg=self.PAPER, fg=self.INK).pack(side="left", padx=(16, 4), pady=10)
-        self.interval_var = tk.IntVar(value=int(self.settings.get("interval", 30)))
-        self._interval = max(30, int(self.settings.get("interval", 30)))
-        self.interval_var.trace_add("write", lambda *a: setattr(self, "_interval", max(30, int(self.interval_var.get() or 30))))
+        try:
+            self._interval = max(30, int(self.settings.get("interval", 30)))
+        except (TypeError, ValueError):
+            self._interval = 30
+        self.interval_var = tk.StringVar(value=str(self._interval))
+
+        def _on_interval(*_a):
+            try:
+                self._interval = max(30, int(self.interval_var.get()))
+            except (ValueError, tk.TclError):
+                pass  # keep last valid value while the field is being edited
+
+        self.interval_var.trace_add("write", _on_interval)
         tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
                    textvariable=self.interval_var).pack(side="left", pady=10)
         tk.Label(footer, text="秒", bg=self.PAPER, fg=self.INK).pack(side="left", padx=4, pady=10)
@@ -2464,18 +2476,29 @@ class MonitorApp:
         card.tag_raise(win_id)
         self.canvas.yview_moveto(1.0)
         self._fix_sky()
+        # Cap the feed so long-running sessions do not accumulate widgets.
+        cards = getattr(self, "_cards", None)
+        if cards is None:
+            cards = self._cards = []
+        cards.append(card)
+        while len(cards) > 100:
+            cards.pop(0).destroy()
 
     # ---------- monitoring ----------
     def webhook(self):
         return (self.settings.get("webhook_url") or os.environ.get("DISCORD_WEBHOOK_URL", "")).strip()
 
     def toggle(self):
+        if getattr(self, "_stopping", False):
+            return  # wait for the worker thread to actually finish
         if self.thread and self.thread.is_alive():
+            self._stopping = True
             self.stop_flag.set()
-            self.btn_toggle.config(text="開始監測", bg="white")
-            self.status_label.config(text="● 已停止", fg="#C0392B")
+            self.btn_toggle.config(text="停止中…", bg="#E8A13A")
+            self.status_label.config(text="● 停止中", fg="#E8A13A")
         else:
             self.stop_flag.clear()
+            self._fail_streak = 0
             self.thread = threading.Thread(target=self._loop, daemon=True)
             self.thread.start()
             self.btn_toggle.config(text="停止", bg="#C0392B")
@@ -2491,28 +2514,61 @@ class MonitorApp:
                 core.save_json(self.state_path, state)
             except Exception as e:  # noqa: BLE001
                 lines.append(f"錯誤：{e}")
-            self.events.put(("checked", datetime.now().strftime("%H:%M:%S")))
-            for line in lines:
-                s = line.strip()
-                if s.startswith("RESTOCK_EVENT "):
-                    parts = s.split(" ", 4)
-                    if len(parts) == 5:
-                        self.events.put(("restock", (parts[1], parts[2], parts[3], parts[4])))
-                elif s.startswith("NEW_EVENT "):
-                    parts = s.split(" ", 3)
-                    if len(parts) == 4:
-                        self.events.put(("new", (parts[1], parts[2], "1", parts[3])))
-            interval = self._interval  # plain attr: tk vars are not thread-safe
-            self.settings["interval"] = interval
-            save_settings(self.settings)
-            self.stop_flag.wait(interval)
+            try:
+                self.events.put(("checked", datetime.now().strftime("%H:%M:%S")))
+                round_failed = False
+                for line in lines:
+                    s = line.strip()
+                    if s.startswith("RESTOCK_EVENT "):
+                        parts = s.split(" ", 4)
+                        if len(parts) == 5:
+                            self.events.put(("restock", (parts[1], parts[2], parts[3], parts[4])))
+                    elif s.startswith("NEW_EVENT "):
+                        parts = s.split(" ", 3)
+                        if len(parts) == 4:
+                            self.events.put(("new", (parts[1], parts[2], "1", parts[3])))
+                    elif "fetch failed" in s or s.startswith("錯誤"):
+                        round_failed = True
+                self.events.put(("round", not round_failed))
+                interval = self._interval  # plain attr: tk vars are not thread-safe
+                if self.settings.get("interval") != interval:
+                    self.settings["interval"] = interval
+                    save_settings(self.settings)
+            except Exception as e:  # noqa: BLE001 - never let the worker die silently
+                self.events.put(("error", f"監測執行緒錯誤：{e}"))
+            self.stop_flag.wait(self._interval)
 
     def _drain_events(self):
+        # If the worker thread died or finished stopping, reflect it in the UI.
+        if self.thread is not None and not self.thread.is_alive():
+            if getattr(self, "_stopping", False):
+                self._stopping = False
+                self.thread = None
+                self.btn_toggle.config(text="開始監測", bg="white")
+                self.status_label.config(text="● 已停止", fg="#C0392B")
+            elif not self.stop_flag.is_set():
+                self.thread = None
+                self.btn_toggle.config(text="開始監測", bg="white")
+                self.status_label.config(text="● 監測中斷", fg="#C0392B")
+                self.add_card("監測中斷", "監測執行緒意外停止，請按「開始監測」重新啟動。若反覆發生，請檢查網路或重新開啟程式。", "")
         try:
             while True:
                 kind, payload = self.events.get_nowait()
                 if kind == "checked":
                     self.last_label.config(text=f"上次檢查 {payload}")
+                elif kind == "round":
+                    if payload:
+                        if getattr(self, "_fail_streak", 0) >= 3:
+                            self.add_card("監測恢復", "檢查已恢復正常。", "")
+                            self.status_label.config(text="● 監測中", fg="#3BAB46")
+                        self._fail_streak = 0
+                    else:
+                        self._fail_streak = getattr(self, "_fail_streak", 0) + 1
+                        if self._fail_streak == 3:
+                            self.status_label.config(text="● 檢查持續失敗", fg="#E8A13A")
+                            self.add_card("檢查持續失敗", "連續 3 輪檢查失敗（可能是斷網或商店限流），監測仍在重試，恢復後會通知。", "")
+                elif kind == "error":
+                    self.add_card("監測錯誤", payload, "")
                 elif kind in ("restock", "new"):
                     handle, vid, qty, title = payload
                     store = core.load_config(self.config_path).get("store", "skylrk.com")
@@ -2541,7 +2597,8 @@ class MonitorApp:
 
         def work():
             try:
-                ok = core.send_status_discord(hook, "skylrk.com", ["測試通知：監測程式運作正常。"], title="測試通知")
+                store = core.load_config(self.config_path).get("store", "skylrk.com")
+                ok = core.send_status_discord(hook, store, ["測試通知：監測程式運作正常。"], title="測試通知")
                 msg = "☑ 測試通知已送到 Discord" if ok else "測試通知失敗（Webhook 回應異常）"
             except Exception as e:  # noqa: BLE001
                 msg = f"測試通知失敗：{e}"
@@ -2551,7 +2608,13 @@ class MonitorApp:
 
     def open_settings(self):
         tk = self.tk
+        existing = getattr(self, "_settings_win", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            existing.focus_set()
+            return
         win = tk.Toplevel(self.root)
+        self._settings_win = win
         win.title("設定")
         win.geometry("460x440")
         win.configure(bg=self.PAPER)
@@ -2611,8 +2674,8 @@ class MonitorApp:
             from tkinter import messagebox
 
             hook = hook_var.get().strip()
-            if hook and "discord.com/api/webhooks/" not in hook:
-                messagebox.showwarning("Webhook 格式不對", "這看起來不是 Discord Webhook 網址（應包含 discord.com/api/webhooks/）。", parent=win)
+            if hook and not re.fullmatch(r"https://(discord\.com|discordapp\.com)/api/webhooks/\d+/[\w-]+", hook):
+                messagebox.showwarning("Webhook 格式不對", "這看起來不是 Discord Webhook 網址（應為 https://discord.com/api/webhooks/數字/token）。", parent=win)
                 return
             self.settings["webhook_url"] = hook
             save_settings(self.settings)
