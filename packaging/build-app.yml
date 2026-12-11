@@ -3,6 +3,10 @@ name: Build desktop app
 # Builds ShopifyMonitor.exe (Windows) and ShopifyMonitor.app (macOS) with PyInstaller.
 # To enable: copy this file to .github/workflows/build-app.yml in the repo
 # (GitHub web UI: Add file -> Create new file), then run it from the Actions tab.
+#
+# macOS is built on both runner pools (Apple Silicon macos-15 and Intel
+# macos-15-intel): whichever pool gets a runner first publishes its zip, so a
+# capacity shortage in one pool does not block the other.
 
 on:
   workflow_dispatch:
@@ -13,8 +17,9 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +43,9 @@ jobs:
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             ASSET="$PWD/ShopifyMonitor-Windows.zip"
             (cd dist && zip -r "$ASSET" . 2>/dev/null) || powershell -Command "Compress-Archive -Path dist/* -DestinationPath ShopifyMonitor-Windows.zip -Force"
+          elif [ "${{ matrix.os }}" = "macos-15-intel" ]; then
+            ASSET="$PWD/ShopifyMonitor-macOS-Intel.zip"
+            (cd dist && zip -r "$ASSET" .)
           else
             ASSET="$PWD/ShopifyMonitor-macOS.zip"
             (cd dist && zip -r "$ASSET" .)
