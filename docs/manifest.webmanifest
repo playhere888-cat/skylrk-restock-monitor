@@ -1,1 +1,1 @@
-{"background_color":"#8fa8c8","display":"standalone","icons":[{"purpose":"any","sizes":"any","src":"icon.svg","type":"image/svg+xml"}],"name":"SKYLRK 補貨監測","short_name":"補貨監測","start_url":".","theme_color":"#1f2d3d"}
+{"background_color": "#9FBCEB", "display": "standalone", "icons": [{"purpose": "any", "sizes": "any", "src": "icon.svg", "type": "image/svg+xml"}], "name": "SKYLRK 補貨監測", "short_name": "補貨監測", "start_url": ".", "theme_color": "#A9C0EA"}
