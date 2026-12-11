@@ -2427,6 +2427,32 @@ class MonitorApp:
 
         self.add_card("SKYLRK Monitor 已就緒", "按「開始監測」後會依檢查間隔監測 skylrk.com，補貨或上新時在此顯示並通知 Discord。", "")
         self.root.after(200, self._drain_events)
+        self._update_shown = None
+        self.root.after(1500, self._check_update_async)
+
+    # ---------- update reminder ----------
+    def _check_update_async(self):
+        def _work():
+            try:
+                info = core.check_for_update()
+            except Exception:  # noqa: BLE001 - never disturb monitoring
+                info = None
+            if info:
+                self.events.put(("update", info))
+
+        threading.Thread(target=_work, daemon=True).start()
+        # Re-check every 6 hours while the app stays open.
+        self.root.after(6 * 3600 * 1000, self._check_update_async)
+
+    def _show_update(self, info):
+        if self._update_shown == info.get("version"):
+            return
+        self._update_shown = info.get("version")
+        body = f"新版 v{info['version']} 已發布（目前 v{core.APP_VERSION}）。"
+        if info.get("notes"):
+            body += f"\n{info['notes']}"
+        body += "\n點此前往下載頁，重新下載覆蓋即可更新（設定會保留）。"
+        self.add_card("有新版程式可下載", body, info.get("url") or core.SHARE_URL)
 
     def _draw_sky(self, event=None):
         """Paint the SKYLRK-style sky background image behind the feed."""
@@ -2578,6 +2604,8 @@ class MonitorApp:
                     self.add_card(f"{label}　{store}", body, cart_url)
                     if self.auto_open_var.get():
                         webbrowser.open(cart_url)
+                elif kind == "update":
+                    self._show_update(payload)
                 elif kind == "info":
                     self.add_card("Shopify Monitor", payload, "")
         except queue.Empty:

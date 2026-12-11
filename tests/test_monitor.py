@@ -226,3 +226,33 @@ class DelistedAndPendingTests(unittest.TestCase):
         state = core.check_once(config, state, "hook", log=lambda *a: None)
         self.assertNotIn("h:999", state, "variant no longer listed by the store is pruned")
         self.assertIn("h:5", state)
+
+
+class UpdateCheckTests(unittest.TestCase):
+    def setUp(self):
+        self._orig_fetch = core._fetch_json
+
+    def tearDown(self):
+        core._fetch_json = self._orig_fetch
+
+    def test_newer_version_detected(self):
+        core._fetch_json = lambda url, retries=3: {"version": "1.2.0", "notes": "n", "url": "https://x"}
+        info = core.check_for_update(current="1.1.0")
+        self.assertEqual(info["version"], "1.2.0")
+        self.assertEqual(info["url"], "https://x")
+
+    def test_same_or_older_no_update(self):
+        core._fetch_json = lambda url, retries=3: {"version": "1.1.0"}
+        self.assertIsNone(core.check_for_update(current="1.1.0"))
+        core._fetch_json = lambda url, retries=3: {"version": "1.0.9"}
+        self.assertIsNone(core.check_for_update(current="1.1.0"))
+
+    def test_fetch_failure_is_silent(self):
+        def boom(url, retries=3):
+            raise OSError("offline")
+        core._fetch_json = boom
+        self.assertIsNone(core.check_for_update(current="1.1.0"))
+
+    def test_version_tuple_parsing(self):
+        self.assertGreater(core._version_tuple("1.10.0"), core._version_tuple("1.9.9"))
+        self.assertEqual(core._version_tuple("v2.0"), (2, 0))

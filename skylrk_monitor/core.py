@@ -307,6 +307,41 @@ def product_image(product):
 
 
 DASHBOARD_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/"
+SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html"
+
+# Desktop app version. Bump together with version.json in the repo root on
+# every desktop release; installed apps compare against version.json and
+# remind the user in-app when a newer build is published.
+APP_VERSION = "1.1.0"
+VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
+
+
+def _version_tuple(v):
+    parts = []
+    for piece in str(v).strip().lstrip("v").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) or (0,)
+
+
+def check_for_update(current=APP_VERSION):
+    """Return {version, notes, url} if a newer desktop build exists, else None.
+
+    Reads version.json from the repo (raw.githubusercontent, no auth).
+    Any failure (offline, bad JSON) returns None: update checks must
+    never disturb monitoring.
+    """
+    try:
+        data = _fetch_json(VERSION_URL, retries=1)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict):
+        return None
+    latest = str(data.get("version") or "")
+    if latest and _version_tuple(latest) > _version_tuple(current):
+        return {"version": latest, "notes": str(data.get("notes") or ""),
+                "url": str(data.get("url") or SHARE_URL)}
+    return None
 
 
 def _restock_payload(store, product, variant, currency="", label=None, quantity=1):

@@ -54,6 +54,9 @@ def main(argv=None):
         except KeyboardInterrupt:
             print("Stopped.")
     elif cmd == "status":
+        update = core.check_for_update()
+        if update:
+            print(f"有新版程式 v{update['version']} 可下載（目前 v{core.APP_VERSION}）：{update['url']}")
         for r in core.status_rows(config):
             if "error" in r:
                 print(f"{r['handle']}: 查詢失敗 {r['error']}")
