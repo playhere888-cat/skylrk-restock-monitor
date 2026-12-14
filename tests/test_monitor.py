@@ -413,10 +413,10 @@ class MultiStoreTests(unittest.TestCase):
 
     def test_repo_config_and_presets_are_valid(self):
         root = Path(__file__).resolve().parents[1]
-        cfg = core.migrate_config(json.loads((root / "config.json").read_text()))
+        cfg = core.migrate_config(json.loads((root / "config.json").read_text(encoding="utf-8")))
         self.assertEqual(cfg["stores"][0]["domain"], "skylrk.com")
         self.assertEqual(len(cfg["stores"][0]["targets"]), 18)
-        presets = json.loads((root / "presets.json").read_text())["presets"]
+        presets = json.loads((root / "presets.json").read_text(encoding="utf-8"))["presets"]
         self.assertTrue(presets and presets[0]["store"]["domain"])
 
     def test_domains_and_ids(self):
@@ -518,3 +518,21 @@ class MultiStoreTests(unittest.TestCase):
         self.assertEqual(cfg["stores"][0]["currency"], "USD")
         bad = presets.load_presets(fetch=lambda url: {"oops": 1})
         self.assertEqual(bad[0]["id"], "skylrk", "malformed remote list falls back to built-in")
+
+
+class EncodingTests(unittest.TestCase):
+    def test_utf8_roundtrip_and_legacy_locale_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.json"
+            core.save_json(p, {"label": "耳機 DOMO"})
+            self.assertEqual(p.read_bytes().decode("utf-8").count("耳機"), 1, "always written as UTF-8")
+            self.assertEqual(core.load_json(p, {})["label"], "耳機 DOMO")
+            # A file an older Windows build wrote in cp950 still loads.
+            p.write_bytes(json.dumps({"label": "耳機"}, ensure_ascii=False).encode("cp950"))
+            import locale
+            orig = locale.getpreferredencoding
+            locale.getpreferredencoding = lambda do_setlocale=True: "cp950"
+            try:
+                self.assertEqual(core.load_json(p, {})["label"], "耳機")
+            finally:
+                locale.getpreferredencoding = orig

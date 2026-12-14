@@ -99,26 +99,37 @@ def migrate_legacy_file(name):
 
 # ---------- config / state ----------
 
+def _read_text(p):
+    """UTF-8 first; fall back to the OS locale for files older builds wrote
+    without an explicit encoding (e.g. cp950 on Chinese Windows)."""
+    raw = Path(p).read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        import locale
+        return raw.decode(locale.getpreferredencoding(False) or "utf-8", errors="replace")
+
+
 def load_json(path, default):
     p = Path(path)
     try:
-        return json.loads(p.read_text())
+        return json.loads(_read_text(p))
     except FileNotFoundError:
         return default
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, OSError):
         # Corrupt main file: fall back to the .bak copy written by save_json.
         try:
-            return json.loads(Path(str(p) + ".bak").read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
+            return json.loads(_read_text(str(p) + ".bak"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
             return default
 
 
 def save_json(path, data):
-    """Atomic write: tmp file + os.replace, keeping the previous copy as .bak."""
+    """Atomic UTF-8 write: tmp file + os.replace, keeping the previous copy as .bak."""
     p = Path(path)
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(text)
+    tmp.write_text(text, encoding="utf-8")
     if p.exists():
         try:
             shutil.copy2(p, str(p) + ".bak")

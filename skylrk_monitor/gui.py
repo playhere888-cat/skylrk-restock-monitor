@@ -41,10 +41,8 @@ SANS = "Segoe UI"
 
 def load_settings():
     core.migrate_legacy_file("settings.json")
-    try:
-        return json.loads(SETTINGS_PATH.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    data = core.load_json(SETTINGS_PATH, {})
+    return data if isinstance(data, dict) else {}
 
 
 def save_settings(data):
