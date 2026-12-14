@@ -256,3 +256,125 @@ class UpdateCheckTests(unittest.TestCase):
     def test_version_tuple_parsing(self):
         self.assertGreater(core._version_tuple("1.10.0"), core._version_tuple("1.9.9"))
         self.assertEqual(core._version_tuple("v2.0"), (2, 0))
+
+
+class NewFeatureTests(unittest.TestCase):
+    """Telegram channel, price alerts, 429 health tracking, event log."""
+
+    def setUp(self):
+        self._orig = {n: getattr(core, n) for n in (
+            "fetch_product_json", "fetch_catalog", "_send_payload", "_send_telegram_payload",
+            "send_status_discord", "send_status_telegram")}
+        self.discord, self.telegram = [], []
+        self.tg_ok = True
+        core._send_payload = lambda hook, p: self.discord.append(p) or True
+        core._send_telegram_payload = lambda tg, p: (self.telegram.append(p) or True) if self.tg_ok else False
+        core.send_status_discord = lambda *a, **k: True
+        core.send_status_telegram = lambda *a, **k: True
+        core.fetch_catalog = lambda store, **k: []
+        self.current = {"mock": copy.deepcopy(MOCK)}
+        core.fetch_product_json = lambda store, handle, **k: self.current["mock"]
+        self.config = {"store": "skylrk.com", "targets": [{"handle": "in-ear-wired-earbuds", "variants": []}]}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.log_path = Path(self.tmp.name) / "events.log"
+
+    def tearDown(self):
+        for n, fn in self._orig.items():
+            setattr(core, n, fn)
+        self.tmp.cleanup()
+
+    def _run(self, state, hook=HOOK, tg=("tok", "123")):
+        return core.check_once(self.config, state, hook, log=lambda *a: None, telegram=tg, event_log=self.log_path)
+
+    def test_restock_goes_to_both_channels(self):
+        state = self._run({})
+        self.current["mock"]["variants"][0]["available"] = True
+        state = self._run(state)
+        self.assertEqual(len(self.discord), 1)
+        self.assertEqual(len(self.telegram), 1)
+        self.assertEqual(state["_pending"], [])
+
+    def test_telegram_only(self):
+        state = self._run({}, hook="")
+        self.current["mock"]["variants"][0]["available"] = True
+        self._run(state, hook="")
+        self.assertEqual(len(self.discord), 0)
+        self.assertEqual(len(self.telegram), 1)
+
+    def test_failed_channel_retries_without_resending_other(self):
+        state = self._run({})
+        self.tg_ok = False
+        self.current["mock"]["variants"][0]["available"] = True
+        state = self._run(state)
+        self.assertEqual(len(self.discord), 1)
+        self.assertEqual(state["_pending"][0]["channels"], ["telegram"], "only Telegram left to deliver")
+        self.tg_ok = True
+        state["_pending"][0]["next_retry"] = 0
+        state = self._run(state)
+        self.assertEqual(len(self.discord), 1, "Discord not sent twice")
+        self.assertEqual(len(self.telegram), 1)
+        self.assertEqual(state["_pending"], [])
+
+    def test_legacy_pending_without_channels_is_discord_only(self):
+        import time as _time
+        state = {"_pending": [{"kind": "restock", "handle": "h", "queued_at": _time.time(), "attempts": 0,
+                               "next_retry": 0, "store": "s", "title": "T", "variant_id": 1, "quantity": 1,
+                               "label": "L", "price": 100, "currency": ""}]}
+        core._flush_pending(state, HOOK, lambda *a: None, ("tok", "1"))
+        self.assertEqual((len(self.discord), len(self.telegram)), (1, 0))
+
+    def test_price_drop_alert(self):
+        state = self._run({})
+        self.current["mock"]["variants"][1]["price"] = 2000  # PASTEL 25.00 -> 20.00
+        state = self._run(state)
+        price = [p for p in self.discord if p["kind"] == "price"]
+        self.assertEqual(len(price), 1)
+        self.assertEqual((price[0]["old_price"], price[0]["price"]), (2500, 2000))
+        self.current["mock"]["variants"][1]["price"] = 2400  # rise: default mode ignores
+        self._run(state)
+        self.assertEqual(len([p for p in self.discord if p["kind"] == "price"]), 1)
+
+    def test_price_mode_and_jitter(self):
+        self.assertFalse(core.price_change_wanted("drop", 10000, 9950), "<1% ignored")
+        self.assertTrue(core.price_change_wanted("drop", 10000, 9000))
+        self.assertFalse(core.price_change_wanted("drop", 9000, 10000))
+        self.assertTrue(core.price_change_wanted("any", 9000, 10000))
+        self.assertFalse(core.price_change_wanted("off", 10000, 5000))
+        self.config["price_alerts"] = "off"
+        state = self._run({})
+        self.current["mock"]["variants"][1]["price"] = 1000
+        self._run(state)
+        self.assertEqual([p for p in self.discord if p["kind"] == "price"], [])
+
+    def test_rate_limit_tracked_and_backoff(self):
+        import urllib.error
+
+        def limited(store, handle, **k):
+            raise urllib.error.HTTPError("u", 429, "Too Many Requests", None, None)
+        core.fetch_product_json = limited
+        state = self._run({})
+        h = state["_health"]
+        self.assertTrue(h["rate_limited"])
+        self.assertEqual(h["fail_streak"], 1)
+        self.assertEqual(core.backoff_factor(state), 2)
+        state = self._run(state)
+        self.assertEqual(core.backoff_factor(state), 4)
+        core.fetch_product_json = lambda store, handle, **k: self.current["mock"]
+        state = self._run(state)
+        self.assertFalse(state["_health"]["rate_limited"])
+        self.assertEqual(state["_health"]["fail_streak"], 0)
+        self.assertEqual(core.backoff_factor(state), 1)
+
+    def test_event_log_records_history(self):
+        state = self._run({})
+        self.current["mock"]["variants"][0]["available"] = True
+        self._run(state)
+        events = core.read_event_log(self.log_path)
+        self.assertEqual(events[0]["kind"], "restock")
+        self.assertEqual(events[0]["handle"], "in-ear-wired-earbuds")
+
+    def test_telegram_text_escapes_html(self):
+        p = core._restock_payload("s.com", {"title": "A<b>&", "handle": "h"}, {"id": 1, "price": 100}, "USD", "L", 2)
+        text, buttons = core._telegram_text(p)
+        self.assertIn("A&lt;b&gt;&amp;", text)
+        self.assertEqual(buttons[0][1], "https://s.com/cart/1:2?checkout")

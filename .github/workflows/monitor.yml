@@ -28,6 +28,9 @@ jobs:
       - name: Check stock
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          # Optional: Telegram alerts (leave the secrets unset to skip).
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python3 monitor.py
 
       - name: Save state (avoid duplicate alerts)

@@ -4,3 +4,6 @@ settings.json
 dist/
 build/
 *.spec
+events.log
+*.bak
+*.tmp
