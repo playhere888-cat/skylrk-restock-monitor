@@ -3,9 +3,14 @@
 Monitors any number of Shopify stores:
   - header: name, monitoring status, last-check time, settings, start/stop
   - feed: restock / 上新 / price cards (click to open checkout or product page)
-  - footer: check interval, auto-open-checkout toggle, history, test notification
-  - settings: notification channels (Discord / Telegram) and a store & product
-    manager (paste a product URL from any Shopify shop; presets one click away)
+  - footer: check interval, auto-open-checkout toggle, dry run, history, test notification
+  - settings: a store & product manager (paste a product URL from any Shopify
+    shop; per-product size priority; presets one click away), 搶購 options
+    (browser/profile for checkout, shipping pre-fill, drop countdown mode) and
+    notification channels (Discord / Telegram)
+
+The app never pays: it opens a checkout page with the cart (and, if set, the
+shipping form) filled in, and the shopper reviews and pays themselves.
 
 Run:  python3 -m skylrk_monitor gui     (or double-click the packaged app)
 """
@@ -14,7 +19,11 @@ import json
 import os
 import queue
 import re
+import shutil
+import subprocess
+import sys
 import threading
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -35,8 +44,47 @@ AMBER = "#F59E0B"
 ORANGE = "#F97316"
 RED = "#EF4444"
 BLUE = "#3B82F6"
-KIND_COLORS = {"restock": GREEN, "new": AMBER, "price": ORANGE, "warn": RED, "info": BLUE}
-SANS = "Segoe UI"
+PURPLE = "#8B5CF6"
+KIND_COLORS = {"restock": GREEN, "new": AMBER, "price": ORANGE, "warn": RED, "info": BLUE, "checkout": PURPLE}
+KIND_TAGS = {"restock": "補貨", "new": "上新", "price": "價格", "warn": "注意", "info": "資訊", "checkout": "結帳"}
+SANS = "Segoe UI" if sys.platform == "win32" else ("PingFang TC" if sys.platform == "darwin" else "Noto Sans CJK TC")
+
+PROFILE_FIELDS = (  # (settings key, label) for the shipping pre-fill form
+    ("email", "Email"), ("phone", "電話"),
+    ("first_name", "名（First name）"), ("last_name", "姓（Last name）"),
+    ("address1", "地址"), ("address2", "地址 2（公寓、樓層）"),
+    ("city", "城市"), ("province", "州／省"),
+    ("zip", "郵遞區號"), ("country", "國家（例：United States）"),
+)
+BROWSERS = (("default", "系統預設瀏覽器"), ("chrome", "Google Chrome"), ("edge", "Microsoft Edge"))
+WEEKDAY_CHOICES = (("每天", -1),) + tuple((d, i) for i, d in enumerate(core.WEEKDAYS_ZH))
+
+
+def _browser_command(kind, profile=""):
+    """argv prefix that opens a URL in the user's own Chrome / Edge (with a
+    chosen profile, so saved addresses and wallets autofill), or None."""
+    exe = None
+    if sys.platform == "darwin":
+        app = {"chrome": "Google Chrome", "edge": "Microsoft Edge"}.get(kind)
+        if not app or not Path(f"/Applications/{app}.app").exists():
+            return None
+        cmd = ["open", "-na", app, "--args"]
+    else:
+        if os.name == "nt":
+            rel = {"chrome": r"Google\Chrome\Application\chrome.exe",
+                   "edge": r"Microsoft\Edge\Application\msedge.exe"}.get(kind)
+            roots = [os.environ.get(k) for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+            exe = next((str(Path(r) / rel) for r in roots if r and rel and (Path(r) / rel).exists()), None)
+        else:
+            names = {"chrome": ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"),
+                     "edge": ("microsoft-edge", "microsoft-edge-stable")}.get(kind, ())
+            exe = next((shutil.which(n) for n in names if shutil.which(n)), None)
+        if not exe:
+            return None
+        cmd = [exe]
+    if profile:
+        cmd.append(f"--profile-directory={profile}")
+    return cmd
 
 
 def load_settings():
@@ -116,13 +164,23 @@ class MonitorApp:
         self.settings = load_settings()
         self.events = queue.Queue()
         self.stop_flag = threading.Event()
+        self._wake = threading.Event()
         self.thread = None
         self._cards = []
         self._limited_shown = False
+        self._auto_open = bool(self.settings.get("auto_open_checkout", True))  # thread-safe mirror
+        self._drop_active = False
 
         root.title(core.APP_NAME)
-        root.geometry("540x740")
+        root.geometry("600x760")
+        root.minsize(520, 560)
         root.configure(bg=BG)
+        style = ttk.Style(root)
+        try:
+            style.configure("TNotebook", background=BG, borderwidth=0)
+            style.configure("TNotebook.Tab", padding=(14, 6), font=(SANS, 10))
+        except tk.TclError:
+            pass
 
         # ----- header -----
         header = tk.Frame(root, bg=HEADER)
@@ -147,6 +205,9 @@ class MonitorApp:
         self.status_label.pack(side="left", padx=16, pady=6)
         self.last_label = tk.Label(status, text="上次檢查 --:--:--", bg=BG, fg=MUTED, font=(SANS, 10))
         self.last_label.pack(side="left", padx=6, pady=6)
+        self.drop_label = tk.Label(status, text="", bg=BG, fg=PURPLE, font=(SANS, 10, "bold"), cursor="hand2")
+        self.drop_label.pack(side="right", padx=16, pady=6)
+        self.drop_label.bind("<Button-1>", lambda e: self.open_settings(tab=1))
         tk.Frame(root, bg=LINE, height=1).pack(fill="x")
 
         # ----- feed -----
@@ -158,10 +219,15 @@ class MonitorApp:
         self.feed.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox(self._feed_win)))
         self._feed_win = self.canvas.create_window((0, 0), window=self.feed, anchor="nw", width=500)
         self.canvas.configure(yscrollcommand=scroll.set)
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(
-            self._feed_win, width=max(e.width - 4, 480)))
+        self.canvas.bind("<Configure>", self._on_feed_resize)
         self.canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        self._wrap = 480
+        self._scroll_targets = [self.canvas]
+        # Smooth wheel / trackpad scrolling over the feed (Windows, macOS, Linux).
+        root.bind_all("<MouseWheel>", self._on_wheel, add="+")
+        root.bind_all("<Button-4>", lambda e: self._scroll_feed(e, -3), add="+")
+        root.bind_all("<Button-5>", lambda e: self._scroll_feed(e, 3), add="+")
 
         # ----- footer -----
         tk.Frame(root, bg=LINE, height=1).pack(fill="x")
@@ -184,12 +250,13 @@ class MonitorApp:
         tk.Spinbox(footer, from_=30, to=3600, increment=5, width=6,
                    textvariable=self.interval_var).pack(side="left", pady=10)
         tk.Label(footer, text="秒", bg=BG, fg=INK).pack(side="left", padx=4, pady=10)
-        self.auto_open_var = tk.BooleanVar(value=bool(self.settings.get("auto_open_checkout", True)))
-        tk.Checkbutton(footer, text="補貨自動開結帳頁", bg=BG, fg=INK, activebackground=BG,
+        self.auto_open_var = tk.BooleanVar(value=self._auto_open)
+        tk.Checkbutton(footer, text="自動開結帳", bg=BG, fg=INK, activebackground=BG, highlightthickness=0, bd=0,
                        variable=self.auto_open_var,
-                       command=self._save_auto_open).pack(side="left", padx=6, pady=10)
+                       command=self._save_auto_open).pack(side="left", padx=8, pady=10)
         _btn(footer, "測試通知", self.test_notify).pack(side="right", padx=(4, 16), pady=10)
         _btn(footer, "紀錄", self.open_history).pack(side="right", padx=4, pady=10)
+        _btn(footer, "演練結帳", self.dry_run).pack(side="right", padx=4, pady=10)
 
         self._refresh_store_count()
         config = core.load_config(self.config_path)
@@ -204,6 +271,7 @@ class MonitorApp:
                           "或貼商店網址監測整間店的上新。\n第二步：在「通知」分頁設定 Discord 或 Telegram。",
                           kind="info")
         self.root.after(200, self._drain_events)
+        self.root.after(300, self._tick_drop)
         self._update_shown = None
         self.root.after(1500, self._check_update_async)
 
@@ -212,6 +280,82 @@ class MonitorApp:
         cfg = core.load_config(self.config_path)
         n_targets = sum(len(st["targets"]) for st in cfg["stores"])
         self.stores_label.config(text=f"Shopify 補貨・上新・降價監測　｜　{len(cfg['stores'])} 家商店・{n_targets} 件商品")
+
+    def _on_feed_resize(self, e):
+        width = max(e.width - 4, 420)
+        self.canvas.itemconfigure(self._feed_win, width=width)
+        self._wrap = width - 80
+        for card in self._cards:
+            for w in getattr(card, "_wrapped", []):
+                w.configure(wraplength=self._wrap)
+
+    def _scroll_feed(self, e, units):
+        """Scroll whichever registered scroll area the pointer is over."""
+        w = e.widget
+        while w is not None and not isinstance(w, str):
+            if w in self._scroll_targets:
+                try:
+                    w.yview_scroll(units, "units")
+                except self.tk.TclError:
+                    pass
+                return
+            w = getattr(w, "master", None)
+
+    def _on_wheel(self, e):
+        if sys.platform == "darwin":
+            step = -e.delta
+        else:
+            step = -int(e.delta / 120) * 3
+        self._scroll_feed(e, step or (-1 if e.delta > 0 else 1))
+
+    def profile(self):
+        """Shipping pre-fill for checkout links (only what the user filled in)."""
+        prof = self.settings.get("profile")
+        return prof if isinstance(prof, dict) else {}
+
+    def checkout_link(self, store, vid, qty):
+        return core.checkout_url(store, [(vid, qty)], self.profile())
+
+    def open_url(self, url):
+        """Open in the chosen browser/profile; fall back to the system default.
+        Safe to call from the worker thread."""
+        cmd = _browser_command(self.settings.get("browser", "default"),
+                               (self.settings.get("chrome_profile") or "").strip())
+        if cmd:
+            try:
+                subprocess.Popen(cmd + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except OSError:
+                pass
+        webbrowser.open(url)
+
+    # ---------- drop countdown ----------
+    def _tick_drop(self):
+        active, when = core.drop_window(datetime.now(), self.settings.get("drop"))
+        sch = core.drop_schedule(self.settings.get("drop"))
+        if active:
+            self.drop_label.config(text=f"⚡ 發售模式中・每 {sch['fast']} 秒檢查", fg=PURPLE)
+        elif when:
+            left = core.fmt_countdown((when - datetime.now()).total_seconds() - sch["before"] * 60)
+            day = core.WEEKDAYS_ZH[when.weekday()]
+            self.drop_label.config(text=f"⏱ {day} {when:%H:%M} 發售・{left}後加速", fg=MUTED)
+        else:
+            self.drop_label.config(text="")
+        if active != self._drop_active:
+            self._drop_active = active
+            if self.thread and self.thread.is_alive():
+                if active:
+                    self.add_card("發售模式開始", f"每 {sch['fast']} 秒檢查一次，補貨會立刻開結帳頁。", kind="checkout")
+                else:
+                    self.add_card("發售模式結束", f"恢復每 {self._interval} 秒檢查。")
+            self.stop_flag_wake()
+        self.root.after(1000, self._tick_drop)
+
+    def stop_flag_wake(self):
+        """Cut the current wait short so a new interval applies right away."""
+        wake = getattr(self, "_wake", None)
+        if wake is not None:
+            wake.set()
 
     # ---------- update reminder ----------
     def _check_update_async(self):
@@ -237,7 +381,9 @@ class MonitorApp:
         self.add_card("有新版程式可下載", body, info.get("url") or core.SHARE_URL)
 
     # ---------- cards ----------
-    def add_card(self, title, body, url="", kind="info"):
+    def add_card(self, title, body, url="", kind="info", action=None):
+        """Feed card: colour bar + tag, title, time, body. `url` makes the body
+        clickable; `action` = (button text, url) adds a pill button."""
         tk = self.tk
         accent = KIND_COLORS.get(kind, BLUE)
         card = tk.Frame(self.feed, bg=CARD, highlightbackground=LINE, highlightthickness=1)
@@ -246,15 +392,24 @@ class MonitorApp:
         inner = tk.Frame(card, bg=CARD)
         inner.pack(side="left", fill="both", expand=True)
         top = tk.Frame(inner, bg=CARD)
-        top.pack(fill="x", padx=12, pady=(8, 0))
+        top.pack(fill="x", padx=12, pady=(9, 0))
+        tk.Label(top, text=f" {KIND_TAGS.get(kind, '資訊')} ", bg=accent, fg="white",
+                 font=(SANS, 8, "bold")).pack(side="left", padx=(0, 8))
         tk.Label(top, text=title, bg=CARD, fg=INK, font=(SANS, 11, "bold"), anchor="w").pack(side="left")
         tk.Label(top, text=datetime.now().strftime("%H:%M:%S"), bg=CARD, fg=MUTED,
                  font=(SANS, 9)).pack(side="right")
-        lbl = tk.Label(inner, text=body, bg=CARD, anchor="w", justify="left", wraplength=440,
-                       fg=BLUE if url else "#374151", cursor="hand2" if url else "")
-        lbl.pack(fill="x", padx=12, pady=(2, 10))
+        lbl = tk.Label(inner, text=body, bg=CARD, anchor="w", justify="left", wraplength=self._wrap,
+                       fg=BLUE if url else "#374151", cursor="hand2" if url else "", font=(SANS, 10))
+        lbl.pack(fill="x", padx=12, pady=(4, 10 if not action else 4))
+        card._wrapped = [lbl]
         if url:
-            lbl.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+            lbl.bind("<Button-1>", lambda e, u=url: self.open_url(u))
+        if action:
+            text, act_url = action
+            row = tk.Frame(inner, bg=CARD)
+            row.pack(fill="x", padx=12, pady=(0, 10))
+            RoundedButton(row, text, lambda u=act_url: self.open_url(u), bg=accent, fg="white",
+                          font=(SANS, 9, "bold"), padx=12, pady=4).pack(side="left")
         self.canvas.update_idletasks()
         self.canvas.yview_moveto(1.0)
         self._cards.append(card)
@@ -278,6 +433,7 @@ class MonitorApp:
         if self.thread and self.thread.is_alive():
             self._stopping = True
             self.stop_flag.set()
+            self._wake.set()
             self.btn_toggle.config(text="停止中…", bg=AMBER)
             self.status_label.config(text="● 停止中", fg=AMBER)
         else:
@@ -291,14 +447,44 @@ class MonitorApp:
             self.btn_toggle.config(text="停止", bg=RED)
             self.status_label.config(text="● 監測中", fg=GREEN)
 
+    def _on_worker_log(self, lines):
+        """Log sink for check_all. A CHECKOUT_EVENT opens the browser right here
+        in the worker thread, so the page opens the moment the restock is seen
+        instead of after every other store in the round has been checked."""
+        def log(line):
+            lines.append(line)
+            s = str(line).strip()
+            if not s.startswith("CHECKOUT_EVENT "):
+                return
+            parts = s.split(" ", 6)
+            if len(parts) != 7:
+                return
+            _tag, store, handle, vid, qty, ts, title = parts
+            url = self.checkout_link(store, vid, qty)
+            opened = False
+            if self._auto_open:
+                self.open_url(url)
+                opened = True
+            try:
+                elapsed = max(0.0, time.time() - float(ts))
+            except ValueError:
+                elapsed = None
+            core.append_event_log(core.DEFAULT_EVENT_LOG, {
+                "time": datetime.now().astimezone().isoformat(), "kind": "checkout", "store": store,
+                "handle": handle, "variant_id": vid, "title": title, "opened": opened,
+                "elapsed": round(elapsed, 2) if elapsed is not None else None})
+            self.events.put(("checkout", (store, handle, vid, qty, title, url, opened, elapsed)))
+        return log
+
     def _loop(self):
         while not self.stop_flag.is_set():
             lines = []
             backoff = 1
+            started = time.time()
             try:
                 config = core.load_config(self.config_path)
                 state = core.load_json(self.state_path, {})
-                state = core.check_all(config, state, self.webhook(), log=lines.append,
+                state = core.check_all(config, state, self.webhook(), log=self._on_worker_log(lines),
                                        telegram=self.telegram(), event_log=core.DEFAULT_EVENT_LOG)
                 core.save_json(self.state_path, state)
                 backoff = core.backoff_factor(state)
@@ -306,7 +492,7 @@ class MonitorApp:
             except Exception as e:  # noqa: BLE001
                 lines.append(f"錯誤：{e}")
             try:
-                self.events.put(("checked", datetime.now().strftime("%H:%M:%S")))
+                self.events.put(("checked", (datetime.now().strftime("%H:%M:%S"), time.time() - started)))
                 round_failed = False
                 for line in lines:
                     s = line.strip()
@@ -325,15 +511,18 @@ class MonitorApp:
                     elif s.startswith("錯誤"):
                         round_failed = True
                 self.events.put(("round", not round_failed))
-                interval = self._interval  # plain attr: tk vars are not thread-safe
-                if self.settings.get("interval") != interval:
-                    self.settings["interval"] = interval
+                if self.settings.get("interval") != self._interval:
+                    self.settings["interval"] = self._interval
                     save_settings(self.settings)
             except Exception as e:  # noqa: BLE001 - never let the worker die silently
                 self.events.put(("error", f"監測執行緒錯誤：{e}"))
-            # Only when *every* store is rate limited does the whole loop slow down;
-            # a single limited store cools down on its own inside check_all.
-            self.stop_flag.wait(self._interval * backoff)
+            # Drop window: poll fast around the release time. Only when *every*
+            # store is rate limited does the whole loop slow down; a single
+            # limited store cools down on its own inside check_all.
+            active, _ = core.drop_window(datetime.now(), self.settings.get("drop"))
+            base = core.drop_schedule(self.settings.get("drop"))["fast"] if active else self._interval
+            self._wake.clear()
+            self._wake.wait(base * backoff)
 
     def _drain_events(self):
         if self.thread is not None and not self.thread.is_alive():
@@ -351,7 +540,8 @@ class MonitorApp:
             while True:
                 kind, payload = self.events.get_nowait()
                 if kind == "checked":
-                    self.last_label.config(text=f"上次檢查 {payload}")
+                    at, took = payload
+                    self.last_label.config(text=f"上次檢查 {at}・本輪 {took:.1f} 秒")
                 elif kind == "round":
                     if not payload:
                         self.add_card("檢查錯誤", "這一輪檢查發生錯誤，監測仍在重試。", kind="warn")
@@ -360,12 +550,21 @@ class MonitorApp:
                 elif kind in ("restock", "new"):
                     store, handle, vid, qty, title = payload
                     has_vid = vid not in ("-", "None", "")
-                    url = f"https://{store}/cart/{vid}:{qty}?checkout" if has_vid else f"https://{store}/products/{handle}"
-                    label = "補貨通知" if kind == "restock" else "上新通知"
-                    body = f"{title}\n" + ("點此開啟結帳頁（已加入購物車）" if has_vid else "點此開啟商品頁")
-                    self.add_card(f"{label}　{store}", body, url, kind=kind)
-                    if self.auto_open_var.get() and has_vid:
-                        webbrowser.open(url)
+                    product_url = f"https://{store}/products/{handle}"
+                    label = "補貨" if kind == "restock" else "上新"
+                    self.add_card(f"{label}　{store}", title, product_url, kind=kind,
+                                  action=("開結帳頁", self.checkout_link(store, vid, qty)) if has_vid else None)
+                    # Restocks open through CHECKOUT_EVENT (size priority applied);
+                    # a brand-new product opens with its first in-stock size.
+                    if kind == "new" and has_vid and self._auto_open:
+                        self.open_url(self.checkout_link(store, vid, qty))
+                elif kind == "checkout":
+                    store, handle, vid, qty, title, url, opened, elapsed = payload
+                    took = f"偵測→開啟 {elapsed:.1f} 秒" if (opened and elapsed is not None) else ""
+                    body = f"{title}" + (f" ×{qty}" if str(qty) != "1" else "")
+                    body += ("\n已依尺寸優先順序開啟結帳頁" + (f"（{took}）" if took else "") +
+                             "，請確認資料後自己按付款。" if opened else "\n自動開結帳已關閉，按下方按鈕開啟。")
+                    self.add_card(f"搶購　{store}", body, kind="checkout", action=("開結帳頁", url))
                 elif kind == "price":
                     store, handle, vid, old, new, title = payload
                     try:
@@ -373,9 +572,13 @@ class MonitorApp:
                         change = f"{core.fmt_price(int(old))} → {core.fmt_price(int(new))}"
                     except ValueError:
                         drop, change = True, ""
-                    self.add_card(f"{'降價' if drop else '漲價'}通知　{store}",
+                    self.add_card(f"{'降價' if drop else '漲價'}　{store}",
                                   f"{title}\n{change}\n點此開啟商品頁",
                                   f"https://{store}/products/{handle}?variant={vid}", kind="price")
+                elif kind == "dry":
+                    title, body, url = payload
+                    self.add_card(title, body, kind="checkout" if url else "warn",
+                                  action=("再開一次", url) if url else None)
                 elif kind == "update":
                     self._show_update(payload)
                 elif kind == "error":
@@ -422,12 +625,12 @@ class MonitorApp:
         win.title("紀錄")
         win.geometry("560x480")
         win.configure(bg=BG)
-        tk.Label(win, text="最近 200 筆補貨 / 上新 / 價格變動（存在本機 events.log，雙擊開商品頁）",
+        tk.Label(win, text="最近 200 筆補貨 / 上新 / 價格 / 結帳（存在本機 events.log，雙擊開商品頁）",
                  bg=BG, fg=INK).pack(anchor="w", padx=14, pady=(12, 4))
         box = tk.Listbox(win, bg="white", highlightthickness=1, highlightbackground=LINE, font=(SANS, 10))
         box.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         urls = []
-        names = {"restock": "補貨", "new": "上新", "price": "價格"}
+        names = {"restock": "補貨", "new": "上新", "price": "價格", "checkout": "結帳"}
         for ev in core.read_event_log(core.DEFAULT_EVENT_LOG, limit=200):
             try:
                 t = datetime.fromisoformat(ev.get("time", "")).astimezone().strftime("%m/%d %H:%M")
@@ -436,7 +639,9 @@ class MonitorApp:
             kind = ev.get("kind")
             title = ev.get("title") or ev.get("handle") or ""
             extra = ""
-            if kind == "price" and ev.get("old_price") is not None:
+            if kind == "checkout" and ev.get("elapsed") is not None:
+                extra = f"  偵測→開啟 {ev['elapsed']} 秒" if ev.get("opened") else "  （未自動開啟）"
+            elif kind == "price" and ev.get("old_price") is not None:
                 extra = f"  {core.fmt_price(ev.get('old_price'))} → {core.fmt_price(ev.get('price'))}"
             elif ev.get("label"):
                 extra = f" / {ev['label']}"
@@ -455,8 +660,52 @@ class MonitorApp:
 
     # ---------- actions ----------
     def _save_auto_open(self):
-        self.settings["auto_open_checkout"] = bool(self.auto_open_var.get())
+        self._auto_open = bool(self.auto_open_var.get())
+        self.settings["auto_open_checkout"] = self._auto_open
         save_settings(self.settings)
+
+    def dry_run(self):
+        """演練：find an in-stock size among the monitored products (size
+        priority applied), open its checkout with the pre-fill, and time it.
+        Nothing is bought: the shopper just closes the page."""
+        if getattr(self, "_dry_running", False):
+            return
+        cfg = core.load_config(self.config_path)
+        pairs = core.all_targets(cfg)
+        if not pairs:
+            self.add_card("演練結帳", "還沒有監測商品，請先到「設定」→「商店與商品」新增。", kind="warn")
+            return
+        self._dry_running = True
+        self.add_card("演練結帳", "正在找一個有貨的監測商品…")
+
+        def work():
+            started = time.time()
+            try:
+                for st, t in pairs[:15]:
+                    try:
+                        product = core.fetch_product_json(st["domain"], t["handle"], retries=1,
+                                                          currency=st.get("currency", ""))
+                    except Exception:  # noqa: BLE001 - try the next product
+                        continue
+                    prio = t.get("size_priority") or st.get("size_priority") or []
+                    pick = core.pick_checkout_variant(core.target_variants(t, product), prio)
+                    if pick is None:
+                        continue
+                    qty = core.sanitize_quantity(t.get("quantity"))
+                    url = self.checkout_link(st["domain"], pick.get("id"), qty)
+                    self.open_url(url)
+                    took = time.time() - started
+                    filled = "，收件資料已預填" if self.profile() else "（可在「設定 → 搶購」填收件資料預填）"
+                    self.events.put(("dry", (f"{product.get('title')} / {core.variant_label(t, pick)}",
+                                             f"已開啟結帳頁{filled}。從查庫存到開啟共 {took:.1f} 秒。\n"
+                                             "這只是演練：確認畫面後直接關掉結帳頁即可，不會付款。", url)))
+                    return
+                self.events.put(("dry", ("演練結帳", "前 15 件監測商品目前都沒有符合尺寸優先順序的庫存，"
+                                        "請等有貨時再試，或調整尺寸優先順序。", "")))
+            finally:
+                self._dry_running = False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def test_notify(self):
         hook = self.webhook()
@@ -483,7 +732,7 @@ class MonitorApp:
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- settings ----------
-    def open_settings(self):
+    def open_settings(self, tab=0):
         tk = self.tk
         from tkinter import messagebox, ttk
 
@@ -491,14 +740,20 @@ class MonitorApp:
         if existing is not None and existing.winfo_exists():
             existing.lift()
             existing.focus_set()
+            try:
+                self._settings_nb.select(tab)
+            except tk.TclError:
+                pass
             return
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("設定")
-        win.geometry("560x620")
+        win.geometry("620x720")
+        win.minsize(560, 600)
         win.configure(bg=BG)
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=10, pady=10)
+        self._settings_nb = nb
 
         # ===== tab 1: stores & products =====
         tab = tk.Frame(nb, bg=BG)
@@ -543,6 +798,30 @@ class MonitorApp:
         tk.Entry(opts, textvariable=kw_var, width=30).grid(row=1, column=1, sticky="we", padx=8, pady=(6, 0))
         lbl(opts, "排除關鍵字").grid(row=2, column=0, sticky="w", pady=(4, 0))
         tk.Entry(opts, textvariable=ex_var, width=30).grid(row=2, column=1, sticky="we", padx=8, pady=(4, 0))
+        store_size_var = tk.StringVar()
+        lbl(opts, "這家店的預設尺寸優先（例：M, L, S）").grid(row=3, column=0, sticky="w", pady=(4, 0))
+        tk.Entry(opts, textvariable=store_size_var, width=30).grid(row=3, column=1, sticky="we", padx=8, pady=(4, 0))
+        opts.columnconfigure(1, weight=1)
+
+        # Per-product checkout options (shown for the product selected on the right).
+        pbox = tk.Frame(tab, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+        pbox.pack(fill="x", padx=12, pady=(10, 0))
+        prod_title = tk.Label(pbox, text="選右邊清單的商品，設定它的結帳尺寸與數量", bg=CARD, fg=MUTED,
+                              font=(SANS, 10, "bold"), anchor="w")
+        prod_title.pack(fill="x", padx=12, pady=(8, 2))
+        prow = tk.Frame(pbox, bg=CARD)
+        prow.pack(fill="x", padx=12, pady=(0, 10))
+        size_var = tk.StringVar()
+        qty_var = tk.StringVar(value="1")
+        tk.Label(prow, text="尺寸優先順序", bg=CARD, fg=INK).pack(side="left")
+        size_entry = tk.Entry(prow, textvariable=size_var, width=18)
+        size_entry.pack(side="left", padx=(6, 12), fill="x", expand=True)
+        tk.Label(prow, text="數量", bg=CARD, fg=INK).pack(side="left")
+        tk.Spinbox(prow, from_=1, to=99, width=4, textvariable=qty_var).pack(side="left", padx=(6, 10))
+        tk.Label(pbox, text="補貨時依序挑第一個有貨的尺寸開結帳頁；都沒貨就只通知、不開頁。"
+                            "留空＝用這家店的預設，再空＝第一個有貨的款式。",
+                 bg=CARD, fg=MUTED, font=(SANS, 9), anchor="w", justify="left", wraplength=540).pack(
+            fill="x", padx=12, pady=(0, 10))
 
         state = {"stores": [], "sel": None}
 
@@ -561,13 +840,21 @@ class MonitorApp:
             for s in cfg["stores"]:
                 store_box.insert("end", f"{s['domain']}（{len(s['targets'])}）")
             prod_box.delete(0, "end")
+            state["prod"] = None
+            prod_title.config(text="選右邊清單的商品，設定它的結帳尺寸與數量", fg=MUTED)
+            size_var.set("")
+            qty_var.set("1")
             st = selected_store(cfg)
             if st:
                 idx = state["stores"].index(st["id"])
                 store_box.selection_clear(0, "end")
                 store_box.selection_set(idx)
                 for t in st["targets"]:
-                    prod_box.insert("end", t["handle"] + (f"（{t['label']}）" if t.get("label") else ""))
+                    extra = [t["label"]] if t.get("label") else []
+                    if t.get("size_priority"):
+                        extra.append("尺寸 " + ">".join(t["size_priority"]))
+                    prod_box.insert("end", t["handle"] + (f"（{'・'.join(extra)}）" if extra else ""))
+                store_size_var.set(", ".join(st.get("size_priority", [])))
                 kw_var.set(", ".join(st.get("keywords", [])))
                 ex_var.set(", ".join(st.get("exclude_keywords", [])))
                 watch_var.set(bool(st.get("watch_new", True)))
@@ -577,11 +864,48 @@ class MonitorApp:
         def on_select(_e=None):
             sel = store_box.curselection()
             if sel:
+                save_prod_opts()
                 save_store_opts(quiet=True)
                 state["sel"] = state["stores"][sel[0]]
                 refresh()
 
         store_box.bind("<<ListboxSelect>>", on_select)
+        state["prod"] = None
+
+        def selected_target(cfg):
+            st = selected_store(cfg)
+            return next((t for t in (st or {}).get("targets", []) if t["handle"] == state["prod"]), None)
+
+        def on_prod_select(_e=None):
+            sel = prod_box.curselection()
+            if not sel:
+                return
+            save_prod_opts()
+            state["prod"] = prod_box.get(sel[0]).split("（")[0]
+            t = selected_target(core.load_config(self.config_path))
+            if t:
+                prod_title.config(text=f"結帳設定：{t.get('label') or t['handle']}", fg=INK)
+                size_var.set(", ".join(t.get("size_priority", [])))
+                qty_var.set(str(core.sanitize_quantity(t.get("quantity"))))
+
+        def save_prod_opts():
+            if not state["prod"]:
+                return
+            cfg = core.load_config(self.config_path)
+            t = selected_target(cfg)
+            if not t:
+                return
+            before = json.dumps(t, sort_keys=True)
+            sizes = core.parse_size_list(size_var.get())
+            if sizes:
+                t["size_priority"] = sizes
+            else:
+                t.pop("size_priority", None)
+            t["quantity"] = core.sanitize_quantity(qty_var.get())
+            if json.dumps(t, sort_keys=True) != before:
+                core.save_json(self.config_path, cfg)
+
+        prod_box.bind("<<ListboxSelect>>", on_prod_select)
 
         def save_store_opts(quiet=False):
             cfg = core.load_config(self.config_path)
@@ -593,6 +917,7 @@ class MonitorApp:
             st["exclude_keywords"] = [x.strip() for x in re.split(r"[,，]", ex_var.get()) if x.strip()]
             st["watch_new"] = bool(watch_var.get())
             st["price_alerts"] = dict(price_modes).get(price_var.get(), "drop")
+            st["size_priority"] = core.parse_size_list(store_size_var.get())
             if json.dumps(st, sort_keys=True) != before:
                 core.save_json(self.config_path, cfg)
 
@@ -676,10 +1001,126 @@ class MonitorApp:
         _btn(actions, "移除商品", do_remove_product).pack(side="left")
         _btn(actions, "移除商店", do_remove_store).pack(side="left", padx=6)
         _btn(actions, "加入預設清單", do_presets).pack(side="left")
-        _btn(actions, "儲存商店設定", lambda: (save_store_opts(), refresh()), primary=True).pack(side="right")
+        _btn(actions, "儲存", lambda: (save_prod_opts(), save_store_opts(), refresh()), primary=True).pack(side="right")
         refresh()
 
-        # ===== tab 2: notifications =====
+        # ===== tab 2: 搶購 (checkout speed-ups; the user always pays by hand) =====
+        btab_outer = tk.Frame(nb, bg=BG)
+        nb.add(btab_outer, text="搶購")
+        foot = tk.Frame(btab_outer, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=12, pady=10)
+        bcanvas = tk.Canvas(btab_outer, bg=BG, highlightthickness=0)
+        bscroll = ttk.Scrollbar(btab_outer, orient="vertical", command=bcanvas.yview)
+        btab = tk.Frame(bcanvas, bg=BG)
+        bwin = bcanvas.create_window((0, 0), window=btab, anchor="nw")
+        btab.bind("<Configure>", lambda e: bcanvas.configure(scrollregion=bcanvas.bbox("all")))
+        bcanvas.bind("<Configure>", lambda e: bcanvas.itemconfigure(bwin, width=e.width))
+        bcanvas.configure(yscrollcommand=bscroll.set)
+        bscroll.pack(side="right", fill="y")
+        bcanvas.pack(side="left", fill="both", expand=True)
+        self._scroll_targets.append(bcanvas)
+
+        def section(title, note=""):
+            box = tk.Frame(btab, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+            box.pack(fill="x", padx=12, pady=(10, 0))
+            tk.Label(box, text=title, bg=CARD, fg=INK, font=(SANS, 11, "bold"), anchor="w").pack(
+                fill="x", padx=12, pady=(10, 0))
+            if note:
+                tk.Label(box, text=note, bg=CARD, fg=MUTED, font=(SANS, 9), anchor="w", justify="left",
+                         wraplength=540).pack(fill="x", padx=12)
+            body = tk.Frame(box, bg=CARD)
+            body.pack(fill="x", padx=12, pady=(6, 12))
+            return body
+
+        def clbl(parent, text, **grid):
+            w = tk.Label(parent, text=text, bg=CARD, fg=INK, anchor="w")
+            w.grid(sticky="w", **grid)
+            return w
+
+        # -- 1. how the checkout page opens --
+        sec = section("結帳頁開啟方式",
+                      "用你平常的 Chrome / Edge 開，瀏覽器存的地址、Google Pay、Shop Pay 會自動跳出來。")
+        tk.Checkbutton(sec, text="補貨時自動開結帳頁（依尺寸優先順序挑尺寸）", variable=self.auto_open_var,
+                       command=self._save_auto_open, bg=CARD, activebackground=CARD,
+                       highlightthickness=0, bd=0).grid(
+            row=0, column=0, columnspan=4, sticky="w")
+        browser_var = tk.StringVar(value=self.settings.get("browser", "default"))
+        clbl(sec, "瀏覽器", row=1, column=0, pady=(6, 0))
+        brow = tk.Frame(sec, bg=CARD)
+        brow.grid(row=1, column=1, columnspan=3, sticky="w", pady=(6, 0))
+        for val, text in BROWSERS:
+            tk.Radiobutton(brow, text=text, value=val, variable=browser_var, bg=CARD,
+                           activebackground=CARD, highlightthickness=0, bd=0).pack(side="left", padx=(0, 10))
+        profile_dir_var = tk.StringVar(value=self.settings.get("chrome_profile", ""))
+        clbl(sec, "瀏覽器設定檔", row=2, column=0, pady=(6, 0))
+        tk.Entry(sec, textvariable=profile_dir_var, width=16).grid(row=2, column=1, sticky="w", pady=(6, 0))
+        tk.Label(sec, text="留空＝預設；在網址列輸入 chrome://version，\n「設定檔路徑」最後一段（如 Profile 1）",
+                 bg=CARD, fg=MUTED, font=(SANS, 9), justify="left").grid(
+            row=2, column=2, columnspan=2, sticky="w", padx=8, pady=(6, 0))
+
+        # -- 2. shipping pre-fill --
+        sec = section("收件資料預填",
+                      "開結帳頁時自動帶入（只存在這台電腦）。不存卡號，付款一律由你在結帳頁自己按。"
+                      "部分商店的新版結帳頁可能只吃得進一部分。")
+        prof = self.profile()
+        prof_vars = {}
+        for i, (key, text) in enumerate(PROFILE_FIELDS):
+            r, c = divmod(i, 2)
+            clbl(sec, text, row=r * 2, column=c, padx=(0 if c == 0 else 12, 0), pady=(4, 0))
+            v = tk.StringVar(value=prof.get(key, ""))
+            tk.Entry(sec, textvariable=v).grid(row=r * 2 + 1, column=c, sticky="we",
+                                               padx=(0 if c == 0 else 12, 0))
+            prof_vars[key] = v
+        sec.columnconfigure(0, weight=1)
+        sec.columnconfigure(1, weight=1)
+
+        # -- 3. drop countdown --
+        sch = core.drop_schedule(self.settings.get("drop"))
+        sec = section("發售倒數模式",
+                      "發售前後自動加快檢查、平常放慢，不容易被商店限流。時間用這台電腦的時區"
+                      "（例：Supreme 美東週四 11:00＝台灣週五 00:00，夏令時間為週四 23:00）。")
+        drop_on = tk.BooleanVar(value=sch["enabled"])
+        tk.Checkbutton(sec, text="啟用", variable=drop_on, bg=CARD, activebackground=CARD,
+                       highlightthickness=0, bd=0).grid(
+            row=0, column=0, sticky="w")
+        day_var = tk.StringVar(value=next(t for t, v in WEEKDAY_CHOICES if v == sch["weekday"]))
+        tk.OptionMenu(sec, day_var, *[t for t, _ in WEEKDAY_CHOICES]).grid(row=0, column=1, sticky="w", padx=6)
+        time_var = tk.StringVar(value=sch["time"])
+        tk.Entry(sec, textvariable=time_var, width=6, justify="center").grid(row=0, column=2, sticky="w")
+        tk.Label(sec, text="發售", bg=CARD, fg=INK).grid(row=0, column=3, sticky="w", padx=4)
+        drow = tk.Frame(sec, bg=CARD)
+        drow.grid(row=1, column=0, columnspan=6, sticky="w", pady=(8, 0))
+        before_var = tk.StringVar(value=str(sch["before"]))
+        after_var = tk.StringVar(value=str(sch["after"]))
+        fast_var = tk.StringVar(value=str(sch["fast"]))
+        for text, var, lo, hi in (("提前", before_var, 0, 60), ("分鐘開始，持續", after_var, 1, 120),
+                                  ("分鐘，期間每", fast_var, 3, 60)):
+            tk.Label(drow, text=text, bg=CARD, fg=INK).pack(side="left")
+            tk.Spinbox(drow, from_=lo, to=hi, width=4, textvariable=var).pack(side="left", padx=4)
+        tk.Label(drow, text="秒檢查", bg=CARD, fg=INK).pack(side="left")
+
+        def save_buy():
+            self.settings["browser"] = browser_var.get()
+            self.settings["chrome_profile"] = profile_dir_var.get().strip()
+            self.settings["profile"] = {k: v.get().strip() for k, v in prof_vars.items() if v.get().strip()}
+            new = core.drop_schedule({
+                "enabled": drop_on.get(), "weekday": dict(WEEKDAY_CHOICES).get(day_var.get(), 3),
+                "time": time_var.get(), "before": before_var.get(), "after": after_var.get(),
+                "fast": fast_var.get()})
+            if new["time"] != time_var.get().strip().replace("：", ":").zfill(5):
+                messagebox.showwarning("時間格式", "發售時間請用 24 小時制 HH:MM，例如 11:00 或 23:00。", parent=win)
+                return False
+            self.settings["drop"] = new
+            save_settings(self.settings)
+            self.stop_flag_wake()
+            return True
+
+        tk.Frame(btab, bg=BG, height=10).pack()
+        _btn(foot, "儲存搶購設定", lambda: save_buy() and self.add_card("搶購設定已儲存", "下一輪檢查起生效。"),
+             primary=True).pack(side="right")
+        _btn(foot, "儲存並演練", lambda: save_buy() and self.dry_run()).pack(side="right", padx=6)
+
+        # ===== tab 3: notifications =====
         ntab = tk.Frame(nb, bg=BG)
         nb.add(ntab, text="通知")
         lbl(ntab, "Discord Webhook URL（只存在本機 settings.json）").pack(fill="x", padx=12, pady=(12, 2))
@@ -720,11 +1161,13 @@ class MonitorApp:
             self.settings["telegram_token"] = token
             self.settings["telegram_chat_id"] = chat
             save_settings(self.settings)
+            save_prod_opts()
             save_store_opts(quiet=True)
             win.destroy()
 
         _btn(ntab, "儲存通知設定", do_save, primary=True).pack(pady=18)
-        win.protocol("WM_DELETE_WINDOW", lambda: (save_store_opts(quiet=True), win.destroy()))
+        win.protocol("WM_DELETE_WINDOW", lambda: (save_prod_opts(), save_store_opts(quiet=True), win.destroy()))
+        nb.select(tab)
 
     def _probe_store_async(self, domain, parent):
         """Tell the user right away if a newly added shop is not a reachable Shopify store."""

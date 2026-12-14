@@ -18,8 +18,9 @@ import shutil
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 APP_NAME = "Restock Radar"
@@ -155,7 +156,9 @@ def sanitize_quantity(value):
 #      "watch_new": true,                 # 上新 detection on the whole catalog
 #      "keywords": [], "exclude_keywords": [],  # 上新 filter (empty = all)
 #      "price_alerts": "drop",            # drop | any | off
-#      "targets": [{"handle": "...", "label": "...", "variants": [], "quantity": 1}]}
+#      "size_priority": ["M", "L"],       # default checkout size order for this store
+#      "targets": [{"handle": "...", "label": "...", "variants": [], "quantity": 1,
+#                   "size_priority": ["M", "L", "S"]}]}   # optional, overrides the store's
 #   ]
 # }
 # A v1 file ({"store": ..., "targets": [...]}) is migrated on load.
@@ -210,6 +213,9 @@ def _clean_store(st, existing_ids):
     for t in st["targets"]:
         if "quantity" in t:
             t["quantity"] = sanitize_quantity(t.get("quantity"))
+        if "size_priority" in t:
+            t["size_priority"] = parse_size_list(t.get("size_priority"))
+    st["size_priority"] = parse_size_list(st.get("size_priority"))
     return st
 
 
@@ -282,7 +288,8 @@ def store_view(store):
     """The single-store dict check_once / status_rows work on."""
     return {"store": store["domain"], "currency": store.get("currency", ""), "targets": store["targets"],
             "price_alerts": store.get("price_alerts", "drop"), "watch_new": store.get("watch_new", True),
-            "keywords": store.get("keywords", []), "exclude_keywords": store.get("exclude_keywords", [])}
+            "keywords": store.get("keywords", []), "exclude_keywords": store.get("exclude_keywords", []),
+            "size_priority": store.get("size_priority", [])}
 
 
 def parse_handle(text):
@@ -518,7 +525,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 
@@ -1025,6 +1032,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
         handle = target["handle"]
         log(f"[{now}] Checking {store}/products/{handle} ...")
         product, err = fetched.get(handle, (None, None))
+        detected_at = time.time()
         attempts += 1
         if err is not None or product is None:
             if isinstance(err, urllib.error.HTTPError) and err.code == 404:
@@ -1059,6 +1067,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
         for key in [k for k in state if k.startswith(handle + ":")]:
             if key.split(":", 1)[1] not in live_vids:
                 del state[key]
+        restocked = False
         for variant in target_variants(target, product):
             key = f"{handle}:{variant.get('id')}"
             available = bool(variant.get("available"))
@@ -1072,6 +1081,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             # in-stock target does not spam "restock" alerts.
             flipped = available and (was is False or (was is None and handle_seen_before))
             if flipped:
+                restocked = True
                 qty = sanitize_quantity(target.get("quantity"))
                 log(f"    -> 補貨! {product.get('title')} / {label}")
                 log(f"RESTOCK_EVENT {store} {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
@@ -1097,6 +1107,17 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             summary_lines.append(line)
             if was is None:
                 new_lines.append(line)
+        if restocked:
+            # One checkout suggestion per product: the best available size by
+            # the user's priority list (not necessarily the variant that flipped).
+            prio = target.get("size_priority") or config.get("size_priority") or []
+            pick = pick_checkout_variant(target_variants(target, product), prio)
+            if pick is not None:
+                qty = sanitize_quantity(target.get("quantity"))
+                log(f"CHECKOUT_EVENT {store} {handle} {pick.get('id')} {qty} {detected_at:.3f} "
+                    f"{product.get('title')} / {variant_label(target, pick)}")
+            else:
+                log(f"    -> 補貨的尺寸不在優先清單（{', '.join(prio)}），不自動開結帳頁")
     # Send alerts queued during this round (failures stay queued for retry).
     _flush_pending(state, webhook_url, log, telegram)
     _update_health(state, attempts, failures, rate_limited, last_error, now)
@@ -1131,6 +1152,157 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
         if tg and send_status_telegram(tg, store, new_lines, title="新增監測"):
             log("  -> Telegram new-targets summary sent")
     return state
+
+
+# ---------- checkout helpers (尺寸優先・結帳預填・發售倒數) ----------
+
+SIZE_ALIASES = {
+    "xxs": "xxs", "2xs": "xxs", "xx-small": "xxs",
+    "xs": "xs", "x-small": "xs", "extra small": "xs", "xsmall": "xs",
+    "s": "s", "small": "s", "sm": "s",
+    "m": "m", "medium": "m", "med": "m",
+    "l": "l", "large": "l", "lg": "l",
+    "xl": "xl", "x-large": "xl", "extra large": "xl", "xlarge": "xl",
+    "xxl": "xxl", "2xl": "xxl", "xx-large": "xxl", "xxlarge": "xxl",
+    "xxxl": "xxxl", "3xl": "xxxl", "xxx-large": "xxxl",
+    "os": "os", "o/s": "os", "one size": "os", "onesize": "os",
+}
+
+
+def parse_size_list(value):
+    """'M, L / S' or ['M', 'L'] -> ['M', 'L', 'S'] (order kept, blanks/dupes dropped)."""
+    if isinstance(value, str):
+        value = re.split(r"[,，、>＞→\n]+", value)
+    out = []
+    for x in value if isinstance(value, (list, tuple)) else []:
+        x = str(x).strip()
+        if x and x.lower() not in {o.lower() for o in out}:
+            out.append(x)
+    return out
+
+
+def _size_key(text):
+    t = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    return SIZE_ALIASES.get(t, t)
+
+
+def variant_matches_size(variant, wanted):
+    """True when one of the variant's options (or ' / ' parts of its title) is `wanted`.
+    Whole-option match with size aliases: 'M' matches 'Medium' but never 'MULTI'."""
+    want = _size_key(wanted)
+    if not want:
+        return False
+    parts = [variant.get(k) for k in ("option1", "option2", "option3") if variant.get(k)]
+    parts += str(variant.get("title") or "").split("/")
+    return any(_size_key(p) == want for p in parts)
+
+
+def pick_checkout_variant(variants, priority=()):
+    """Best in-stock variant for checkout: the first size in `priority` that is
+    available; without a priority list, the first available variant. None when
+    the priority list is set but none of those sizes is in stock."""
+    avail = [v for v in variants if v.get("available")]
+    if not avail:
+        return None
+    prio = parse_size_list(priority)
+    if not prio:
+        return avail[0]
+    for want in prio:
+        for v in avail:
+            if variant_matches_size(v, want):
+                return v
+    return None
+
+
+# Shopify cart permalinks accept checkout[...] query fields to pre-fill the
+# contact / shipping form. Newer checkouts may ignore some of them; the
+# shopper still reviews everything and presses pay themselves.
+PREFILL_FIELDS = (
+    ("email", "checkout[email]"),
+    ("first_name", "checkout[shipping_address][first_name]"),
+    ("last_name", "checkout[shipping_address][last_name]"),
+    ("address1", "checkout[shipping_address][address1]"),
+    ("address2", "checkout[shipping_address][address2]"),
+    ("city", "checkout[shipping_address][city]"),
+    ("province", "checkout[shipping_address][province]"),
+    ("zip", "checkout[shipping_address][zip]"),
+    ("country", "checkout[shipping_address][country]"),
+    ("phone", "checkout[shipping_address][phone]"),
+)
+
+
+def checkout_url(store, items, profile=None):
+    """Cart permalink that lands on checkout with `items` [(variant_id, qty)]
+    in the cart, optionally pre-filling contact/shipping fields from `profile`."""
+    path = ",".join(f"{vid}:{sanitize_quantity(q)}" for vid, q in items)
+    params = [(key, str(profile[name]).strip()) for name, key in PREFILL_FIELDS
+              if profile and str(profile.get(name) or "").strip()]
+    query = "checkout" + ("&" + urllib.parse.urlencode(params) if params else "")
+    return f"https://{store}/cart/{path}?{query}"
+
+
+WEEKDAYS_ZH = ("週一", "週二", "週三", "週四", "週五", "週六", "週日")
+
+
+def drop_schedule(raw):
+    """Normalise the 發售倒數 settings dict (defaults: off, Thu 11:00, -2/+10 min, every 5 s)."""
+    raw = raw if isinstance(raw, dict) else {}
+
+    def _int(v, default, lo, hi):
+        try:
+            return max(lo, min(hi, int(v)))
+        except (TypeError, ValueError):
+            return default
+
+    t = str(raw.get("time") or "11:00").strip()
+    m = re.fullmatch(r"(\d{1,2})[:：](\d{2})", t)
+    hh, mm = (int(m.group(1)), int(m.group(2))) if m else (11, 0)
+    if hh > 23 or mm > 59:
+        hh, mm = 11, 0
+    return {
+        "enabled": bool(raw.get("enabled")),
+        "weekday": _int(raw.get("weekday"), 3, -1, 6),   # -1 = every day, 0 = Monday
+        "time": f"{hh:02d}:{mm:02d}",
+        "before": _int(raw.get("before"), 2, 0, 60),
+        "after": _int(raw.get("after"), 10, 1, 120),
+        "fast": _int(raw.get("fast"), 5, 3, 60),
+    }
+
+
+def drop_window(now, raw):
+    """(active, drop_time) for local datetime `now`: active while inside
+    [drop - before, drop + after]; otherwise drop_time is the next drop
+    (None when disabled)."""
+    sch = drop_schedule(raw)
+    if not sch["enabled"]:
+        return False, None
+    hh, mm = map(int, sch["time"].split(":"))
+    nxt = None
+    for offset in range(-1, 9):
+        day = (now + timedelta(days=offset)).date()
+        if sch["weekday"] != -1 and day.weekday() != sch["weekday"]:
+            continue
+        drop = datetime(day.year, day.month, day.day, hh, mm, tzinfo=now.tzinfo)
+        start, end = drop - timedelta(minutes=sch["before"]), drop + timedelta(minutes=sch["after"])
+        if start <= now <= end:
+            return True, drop
+        if start > now and (nxt is None or drop < nxt):
+            nxt = drop
+    return False, nxt
+
+
+def fmt_countdown(seconds):
+    seconds = max(0, int(seconds))
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    if d:
+        return f"{d} 天 {h} 小時"
+    if h:
+        return f"{h} 小時 {m} 分"
+    if m:
+        return f"{m} 分 {s:02d} 秒"
+    return f"{s} 秒"
 
 
 # ---------- multi-store round ----------

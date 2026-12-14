@@ -92,6 +92,18 @@ function variantSort(a, b) {
   return a.label.localeCompare(b.label);
 }
 
+// Same size matching as the desktop app: whole option match with aliases ("M" = "Medium", never "MULTI").
+const SIZE_ALIAS = { "2xs": "xxs", "xx-small": "xxs", "x-small": "xs", "small": "s", "medium": "m", "large": "l",
+  "x-large": "xl", "2xl": "xxl", "xx-large": "xxl", "3xl": "xxxl", "one size": "os", "o/s": "os" };
+const sizeKey = s => { const t = String(s || "").trim().toLowerCase().replace(/\s+/g, " "); return SIZE_ALIAS[t] || t; };
+function defaultPick(c, inRows) {
+  for (const want of c.prio || []) {
+    const r = inRows.find(r => r.label.split("/").some(p => sizeKey(p) === sizeKey(want)));
+    if (r) return [String(r.id)];
+  }
+  return inRows.slice(0, 1).map(r => String(r.id));
+}
+
 function fmtPrice(cents) { return ((cents || 0) / 100).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2}); }
 
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -106,7 +118,7 @@ async function load() {
     // (or the first store). v1 single-store files still work unchanged.
     if (Array.isArray(config.stores)) {
       const st = config.stores.find(s => s.domain === "skylrk.com") || config.stores[0] || { targets: [] };
-      config = { store: st.domain, currency: st.currency || "", targets: st.targets || [] };
+      config = { store: st.domain, currency: st.currency || "", targets: st.targets || [], sizePriority: st.size_priority || [] };
       state = (state._stores && state._stores[st.id]) || (state._stores ? {} : state);
     }
     const targets = [...(config.targets || [])];
@@ -136,7 +148,7 @@ async function load() {
       let img = state._images?.[t.handle] || "";
       if (img.startsWith("//")) img = "https:" + img;
       if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=168";
-      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1, search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1, prio: (t.size_priority?.length ? t.size_priority : config.sizePriority) || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
     }
     lastData = cards;
     staleWarn = false;
@@ -184,7 +196,7 @@ function render() {
     const url = `https://${STORE}/products/${c.handle}`;
     const inRows = c.rows.filter(r => r.available);
     const inIds = inRows.map(r => String(r.id));
-    const pickIds = (picked[c.handle] ?? inIds.slice(0, 1)).filter(id => inIds.includes(id));
+    const pickIds = (picked[c.handle] ?? defaultPick(c, inRows)).filter(id => inIds.includes(id));
     const pickRows = inRows.filter(r => pickIds.includes(String(r.id)));
     const shortLabel = r => esc(r.label.split(" / ").pop());
     const qtyLabel = c.qty > 1 ? ` ×${c.qty}` : "";
@@ -217,7 +229,7 @@ document.getElementById("list").addEventListener("click", e => {
   if (!chip) return;
   const c = lastData.find(x => x.handle === chip.dataset.handle);
   const inIds = c.rows.filter(r => r.available).map(r => String(r.id));
-  const cur = (picked[c.handle] ?? inIds.slice(0, 1)).filter(id => inIds.includes(id));
+  const cur = (picked[c.handle] ?? defaultPick(c, c.rows.filter(r => r.available))).filter(id => inIds.includes(id));
   const id = chip.dataset.id;
   picked[c.handle] = cur.includes(id) ? cur.filter(x => x !== id) : inIds.filter(x => x === id || cur.includes(x));
   render();

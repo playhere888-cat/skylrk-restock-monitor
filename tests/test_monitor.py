@@ -60,6 +60,42 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.status_sent), 1, "startup summary only once")
         self.assertEqual(core.fmt_price(87900), "879.00")
 
+    def test_checkout_event_follows_size_priority(self):
+        sized = {"title": "BOXER", "handle": "in-ear-wired-earbuds", "variants": [
+            {"id": 1, "title": "MULTI / XS", "price": 4500, "available": False},
+            {"id": 2, "title": "MULTI / M", "price": 4500, "available": False},
+            {"id": 3, "title": "MULTI / L", "price": 4500, "available": True},
+        ]}
+        core.fetch_product_json = lambda store, handle, **k: sized
+        core.fetch_catalog = lambda store, **k: []
+        config = self._config(size_priority=["M", "L"])
+        state = core.check_once(config, {}, HOOK, log=lambda *a: None)
+        sized["variants"][0]["available"] = True   # XS restocks, L already in stock
+        lines = []
+        state = core.check_once(config, state, HOOK, log=lines.append)
+        ev = [x for x in lines if x.startswith("CHECKOUT_EVENT ")]
+        self.assertEqual(len(ev), 1, "one checkout suggestion per product")
+        self.assertEqual(ev[0].split(" ")[3], "3", "XS flipped, but L is the best size by priority (M sold out)")
+        sized["variants"][1]["available"] = True   # M restocks -> preferred
+        lines = []
+        core.check_once(config, state, HOOK, log=lines.append)
+        self.assertEqual([x.split(" ")[3] for x in lines if x.startswith("CHECKOUT_EVENT ")], ["2"])
+
+    def test_checkout_skipped_when_no_wanted_size(self):
+        sized = {"title": "T", "handle": "in-ear-wired-earbuds", "variants": [
+            {"id": 1, "title": "XS", "price": 1, "available": False}]}
+        core.fetch_product_json = lambda store, handle, **k: sized
+        core.fetch_catalog = lambda store, **k: []
+        config = self._config()
+        config["size_priority"] = ["XL"]            # store-level default
+        state = core.check_once(config, {}, HOOK, log=lambda *a: None)
+        sized["variants"][0]["available"] = True
+        lines = []
+        core.check_once(config, state, HOOK, log=lines.append)
+        self.assertFalse([x for x in lines if x.startswith("CHECKOUT_EVENT ")])
+        self.assertEqual(len([p for p in self.sent if p["kind"] == "restock"]), 1, "still notified")
+
+
     def test_new_product_detection(self):
         catalog = {"items": [{"handle": "in-ear-wired-earbuds", "title": "LED", "variants": [{"id": 1, "price": "25.00", "available": False}]}]}
         core.fetch_catalog = lambda store, **k: catalog["items"]
@@ -518,6 +554,42 @@ class MultiStoreTests(unittest.TestCase):
         self.assertEqual(cfg["stores"][0]["currency"], "USD")
         bad = presets.load_presets(fetch=lambda url: {"oops": 1})
         self.assertEqual(bad[0]["id"], "skylrk", "malformed remote list falls back to built-in")
+
+
+
+class CheckoutHelperTests(unittest.TestCase):
+    def test_size_matching(self):
+        v = {"title": "MULTI / M", "option1": "MULTI", "option2": "M"}
+        self.assertTrue(core.variant_matches_size(v, "m"))
+        self.assertTrue(core.variant_matches_size(v, "Medium"))
+        self.assertFalse(core.variant_matches_size({"title": "MULTI / XS"}, "M"), "M never matches MULTI")
+        self.assertTrue(core.variant_matches_size({"title": "2XL"}, "XXL"))
+        self.assertEqual(core.parse_size_list("M, L、s, m"), ["M", "L", "s"])
+        vs = [{"id": 1, "title": "S", "available": True}, {"id": 2, "title": "L", "available": True}]
+        self.assertEqual(core.pick_checkout_variant(vs, ["XL", "L"])["id"], 2)
+        self.assertEqual(core.pick_checkout_variant(vs)["id"], 1)
+        self.assertIsNone(core.pick_checkout_variant(vs, ["XL"]))
+
+    def test_checkout_url_prefill(self):
+        self.assertEqual(core.checkout_url("a.com", [(1, 2), (3, 0)]), "https://a.com/cart/1:2,3:1?checkout")
+        url = core.checkout_url("a.com", [(1, 1)], {"email": "x@y.z", "city": "台北", "zip": " "})
+        self.assertIn("checkout%5Bemail%5D=x%40y.z", url)
+        self.assertIn("checkout%5Bshipping_address%5D%5Bcity%5D=%E5%8F%B0%E5%8C%97", url)
+        self.assertNotIn("zip", url, "blank fields are not sent")
+
+    def test_drop_window(self):
+        from datetime import datetime
+        sch = {"enabled": True, "weekday": 3, "time": "11:00", "before": 2, "after": 10, "fast": 1}
+        self.assertEqual(core.drop_schedule(sch)["fast"], 3, "fast interval has a floor")
+        thu = datetime(2026, 12, 17, 10, 59)          # Thursday
+        self.assertEqual(core.drop_window(thu, sch), (True, datetime(2026, 12, 17, 11, 0)))
+        active, nxt = core.drop_window(datetime(2026, 12, 17, 11, 11), sch)
+        self.assertFalse(active)
+        self.assertEqual(nxt, datetime(2026, 12, 24, 11, 0), "after the window -> next week")
+        self.assertEqual(core.drop_window(thu, dict(sch, enabled=False)), (False, None))
+        daily = dict(sch, weekday=-1, time="00:00", before=5)
+        self.assertTrue(core.drop_window(datetime(2026, 12, 14, 23, 57), daily)[0], "window crosses midnight")
+        self.assertEqual(core.fmt_countdown(90061), "1 天 1 小時")
 
 
 class EncodingTests(unittest.TestCase):

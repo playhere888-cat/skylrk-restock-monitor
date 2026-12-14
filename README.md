@@ -15,6 +15,12 @@
 - **限流保護**：某家店回 429 時只暫停那家店幾分鐘（60 秒起、最多 10 分鐘），其他商店照常監測。
 - **補貨紀錄**：本機 `events.log`，桌面版「紀錄」或 `history` 指令回顧。
 - **預設清單**：一鍵加入整理好的熱門商店／商品（`presets.json`，可遠端更新，不用發新版）。
+- **搶購輔助（桌面版）**：程式只幫你把結帳頁準備好，付款一律你自己按。
+  - **尺寸優先順序**：每件商品（或整家店）設 `M, L, S`，補貨時挑第一個有貨的尺寸開結帳頁；都沒貨就只通知。
+  - **收件資料預填**：Email、姓名、地址、電話帶進結帳頁（只存本機，不存卡號）。
+  - **用自己的 Chrome / Edge 開**：可指定瀏覽器設定檔，存好的地址、Google Pay、Shop Pay 會自動跳出。
+  - **發售倒數模式**：設定每週發售時間，前後幾分鐘內自動加快檢查（最快 3 秒），平常放慢。
+  - **計時紀錄**與**演練結帳**：記下「偵測到補貨 → 開啟結帳頁」花幾秒；演練會實際開一次結帳頁但不付款。
 
 ## 桌面程式（推薦給一般使用者）
 
@@ -25,7 +31,9 @@
 1. 第一次開啟若跳系統警告：Windows 點「其他資訊 → 仍要執行」；Mac 在程式上按右鍵選「打開」。
 2. 「設定」→「商店與商品」：貼商品網址或商店網址；想監測 SKYLRK 就按「加入預設清單」。
 3. 「設定」→「通知」：Discord Webhook 和／或 Telegram（@BotFather 建 Bot → 貼 Token → 對 Bot 傳一則訊息 → 按「自動偵測」）。
-4. 按「開始監測」。勾選「補貨自動開結帳頁」會自動打開已加入購物車的結帳頁；程式不會自動付款、不儲存卡號。
+4. 「設定」→「搶購」（選用）：選瀏覽器、填收件資料、設定發售倒數；商品的尺寸優先順序在「商店與商品」選商品後設定。
+5. 按「開始監測」。勾選「自動開結帳」會自動打開已加入購物車的結帳頁；程式不會自動付款、不儲存卡號。
+   可先按「演練結帳」確認預填與瀏覽器設定正確。
 
 設定只存在本機（Windows `%APPDATA%\RestockRadar`、macOS `~/Library/Application Support/RestockRadar`），
 舊版的 `SKYLRKMonitor` 資料夾第一次開啟時會自動複製過來。
@@ -67,7 +75,9 @@ python3 -m skylrk_monitor telegram-chat-id --token <token>
     {
       "id": "skylrk", "domain": "skylrk.com", "currency": "USD",
       "watch_new": true, "keywords": [], "exclude_keywords": [], "price_alerts": "drop",
-      "targets": [{ "handle": "domo", "label": "DOMO (S)", "variants": [], "quantity": 1 }]
+      "size_priority": ["M", "L"],
+      "targets": [{ "handle": "domo", "label": "DOMO (S)", "variants": [], "quantity": 1,
+                    "size_priority": ["L", "M", "S"] }]
     }
   ]
 }
