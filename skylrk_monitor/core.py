@@ -437,6 +437,67 @@ def fetch_catalog(store, max_pages=5, currency=""):
     return products
 
 
+UPCOMING_HINTS = ("coming soon", "upcoming", "pre-order", "preorder", "pre order", "launching",
+                  "即將", "預購", "近日發售", "近日販売", "予約", "発売予定")
+
+
+def _cents(value):
+    try:
+        return int(round(float(value) * 100))
+    except (TypeError, ValueError):
+        return 0
+
+
+def upcoming_hint(product):
+    """The shop itself labels the product as not yet released."""
+    tags = product.get("tags") or []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    text = " ".join([str(product.get("title") or "")] + [str(t) for t in tags]).lower()
+    return any(h in text for h in UPCOMING_HINTS)
+
+
+def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
+    """Compact copy of the public catalog for the web page (quick picks by
+    pasted link, 即將發售 tab). A product is flagged "soon" when the shop
+    labels it (coming soon / pre-order / 即將…), or when it was listed in the
+    last `recent_days` days and has never been seen in stock."""
+    try:
+        now = datetime.fromisoformat(now_iso)
+    except (TypeError, ValueError):
+        now = datetime.now(timezone.utc)
+    ever = set(state.get("_ever_avail") or [])
+    snap = []
+    for p in catalog[:limit]:
+        h = p.get("handle")
+        if not h:
+            continue
+        vs = p.get("variants") or []
+        avail = any(v.get("available") for v in vs)
+        if avail:
+            ever.add(h)
+        img = ""
+        if p.get("images"):
+            first = p["images"][0]
+            img = first.get("src", "") if isinstance(first, dict) else str(first)
+        pub = str(p.get("published_at") or p.get("created_at") or "")
+        entry = {"h": h, "t": p.get("title") or h, "img": img, "pub": pub,
+                 "v": [[v.get("id"), v.get("title") or "", bool(v.get("available")), _cents(v.get("price"))]
+                       for v in vs[:40]]}
+        recent = False
+        try:
+            recent = (now - datetime.fromisoformat(pub.replace("Z", "+00:00"))).days <= recent_days
+        except (TypeError, ValueError):
+            pass
+        if not avail and (upcoming_hint(p) or (recent and h not in ever)):
+            entry["soon"] = True
+        snap.append(entry)
+    handles = {e["h"] for e in snap}
+    state["_ever_avail"] = sorted(ever & handles)
+    state["_catalog"] = snap
+    return snap
+
+
 def catalog_price_cents(product):
     prices = []
     for v in product.get("variants", []):
@@ -1016,6 +1077,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             current = set(handles)
             state["_known_products"] = sorted(current)
             state["_auto_handles"] = [h for h in auto if h in current]
+        catalog_snapshot(catalog, state, now)
 
     config_handles = {t["handle"] for t in config["targets"]}
     effective_targets = list(config["targets"]) + [

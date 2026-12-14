@@ -658,6 +658,42 @@ class StoreProbeTests(unittest.TestCase):
         self.assertEqual(core.migrate_config({"stores": [{"domain": "a.com", "interval": 5}]})["stores"][0]["interval"], 30)
 
 
+
+class CatalogSnapshotTests(unittest.TestCase):
+    def test_soon_flags_and_ever_in_stock(self):
+        now = "2026-12-14T00:00:00+00:00"
+        cat = [
+            {"handle": "new-tee", "title": "TEE", "published_at": "2026-12-10T10:00:00-05:00",
+             "images": [{"src": "//cdn/x.jpg"}], "variants": [{"id": 1, "title": "M", "available": False, "price": "45.00"}]},
+            {"handle": "old-cap", "title": "CAP", "published_at": "2025-01-01T00:00:00Z",
+             "variants": [{"id": 2, "title": "OS", "available": False, "price": "30"}]},
+            {"handle": "tagged", "title": "BAG", "tags": ["Coming Soon"], "published_at": "2024-01-01T00:00:00Z",
+             "variants": [{"id": 3, "title": "OS", "available": False, "price": "10"}]},
+            {"handle": "live", "title": "HOODIE", "published_at": "2026-12-12T00:00:00Z",
+             "variants": [{"id": 4, "title": "L", "available": True, "price": "140.00"}]},
+        ]
+        state = {}
+        snap = core.catalog_snapshot(cat, state, now)
+        soon = {e["h"] for e in snap if e.get("soon")}
+        self.assertEqual(soon, {"new-tee", "tagged"}, "recent & never in stock, or labelled by the shop")
+        self.assertEqual(snap[0]["v"], [[1, "M", False, 4500]])
+        self.assertEqual(snap[0]["img"], "//cdn/x.jpg")
+        self.assertEqual(state["_ever_avail"], ["live"])
+        cat[3]["variants"][0]["available"] = False      # sold out after being on sale
+        snap = core.catalog_snapshot(cat, state, now)
+        self.assertNotIn("live", {e["h"] for e in snap if e.get("soon")}, "a sold-out release is not 'upcoming'")
+
+    def test_check_once_stores_snapshot(self):
+        orig = (core.fetch_catalog, core.fetch_product_json)
+        core.fetch_catalog = lambda store, **k: [{"handle": "a", "title": "A", "variants": []}]
+        core.fetch_product_json = lambda *a, **k: {"title": "A", "variants": []}
+        try:
+            state = core.check_once({"store": "s.com", "targets": []}, {}, "", log=lambda *a: None)
+        finally:
+            core.fetch_catalog, core.fetch_product_json = orig
+        self.assertEqual([e["h"] for e in state["_catalog"]], ["a"])
+
+
 class EncodingTests(unittest.TestCase):
     def test_utf8_roundtrip_and_legacy_locale_file(self):
         with tempfile.TemporaryDirectory() as d:

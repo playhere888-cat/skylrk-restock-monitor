@@ -45,6 +45,14 @@
   .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
   .err { background:#ffe9e9; color:#900; border-radius:10px; padding:10px 12px; margin:10px 0; font-size:14px; }
   .chip.set { background:#1f2d3d; color:#fff; }
+  .toast { margin:0 12px; padding:9px 12px; border-radius:12px; background:#fff; color:#1a4f9c; font-size:14px; box-shadow:0 4px 12px rgba(70,100,160,.15); }
+  .toast.bad { color:#b42318; }
+  .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
+  .badge.soon { background:#efe7ff; color:#6d3fd1; }
+  .badge.quick { background:#fff3d6; color:#9a6200; }
+  .linkbtn { border:0; background:none; color:#5a6b80; font-size:12px; text-decoration:underline; cursor:pointer; padding:0 0 0 6px; }
+  .btn.star { background:#fff8e6; border-color:#f3d48a; color:#7a4f00; cursor:pointer; font-family:inherit; }
+  .btn.star.on { background:#f5f5f5; color:#777; border-color:#ddd; }
   dialog.sheet { border:0; border-radius:22px; padding:0; width:min(560px, calc(100% - 20px)); max-height:90vh; color:#14202e;
     box-shadow:0 18px 48px rgba(30,50,90,.35); font-family:inherit; }
   dialog.sheet::backdrop { background:rgba(20,32,46,.38); }
@@ -71,8 +79,8 @@
   <div class="sub"><span class="dot" id="dot">●</span> RESTOCK MONITOR　資料時間 <span id="updated">載入中…</span><span class="age" id="age"></span></div>
 </header>
 <div class="toolbar">
-  <input type="search" id="q" placeholder="搜尋商品…" aria-label="搜尋商品">
-  <button class="chip" id="onlyIn" aria-pressed="false">只看有貨</button>
+  <input type="search" id="q" placeholder="搜尋，或貼上商品網址" aria-label="搜尋商品或貼上商品網址">
+  <button class="chip" id="soonBtn" aria-pressed="false">即將發售</button>
   <button class="chip" id="refresh">重新整理</button>
   <button class="chip" id="openSet" aria-haspopup="dialog">⚙ 結帳設定</button>
 </div>
@@ -106,6 +114,7 @@
     </div>
   </form>
 </dialog>
+<div class="toast" id="toast" role="status" hidden></div>
 <main id="list"><p class="note">載入庫存中…</p></main>
 <p class="note">資料由 GitHub 監測機器人每 5 分鐘更新；補貨、上新與降價會即時通知 Discord / Telegram。<br>在手機瀏覽器選「加入主畫面」可當 App 使用。</p>
 <script>
@@ -142,7 +151,19 @@ function checkoutUrl(items) {
   const qs = q.toString();
   return `https://${STORE}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
 }
-let onlyIn = false, query = "", lastData = null, loading = false, staleWarn = false;
+let catalogHandles = new Set();
+let showSoon = false, query = "", lastData = null, lastSoon = [], loading = false, staleWarn = false;
+
+// ----- 快選：貼商品網址加入（只存在這個瀏覽器）-----
+const QUICK_KEY = "mnbot.quick.v1";
+let quick = (() => { try { const q = JSON.parse(localStorage.getItem(QUICK_KEY) || "[]"); return Array.isArray(q) ? q : []; } catch { return []; } })();
+function saveQuick() { try { localStorage.setItem(QUICK_KEY, JSON.stringify(quick)); } catch {} }
+let toastTimer = null;
+function toast(text, bad) {
+  const el = document.getElementById("toast");
+  el.textContent = text; el.hidden = false; el.classList.toggle("bad", !!bad);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
 
 async function getJSON(url) {
   const r = await fetch(url + "?t=" + Date.now(), { cache: "no-store" });
@@ -209,7 +230,17 @@ async function load() {
     }
     const targets = [...(config.targets || [])];
     const known = new Set(targets.map(t => t.handle));
-    for (const h of (state._auto_handles || [])) if (!known.has(h)) targets.push({ handle: h, variants: [], auto: true });
+    for (const h of (state._auto_handles || [])) if (!known.has(h)) { targets.push({ handle: h, variants: [], auto: true }); known.add(h); }
+    for (const h of quick) if (!known.has(h)) { targets.push({ handle: h, variants: [], quick: true }); known.add(h); }
+    const cat = new Map((state._catalog || []).map(p => [p.h, p]));
+    const catRows = p => (p?.v || []).map(([id, title, av, price]) =>
+      ({ label: title && title !== "Default Title" ? title : "單一款式", id: String(id), price, available: !!av }));
+    const fixImg = img => {
+      img = img || "";
+      if (img.startsWith("//")) img = "https:" + img;
+      if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=168";
+      return img;
+    };
 
     // Prices/availability come from the bot state only: the store's live .js
     // endpoint localizes prices by visitor country (TWD in Taiwan) regardless
@@ -226,17 +257,23 @@ async function load() {
         rows.push({ label: vlabel, id: vid, price: s.price, available: !!s.available });
         if (s.checked_at > latest) latest = s.checked_at;
       }
-      if (!rows.length) continue;
+      if (!rows.length) rows.push(...catRows(cat.get(t.handle)));
+      if (!rows.length && !t.quick) continue;
       rows.sort(variantSort);
-      let title = (state._titles || {})[t.handle] || t.label || t.handle;
+      let title = (state._titles || {})[t.handle] || cat.get(t.handle)?.t || t.label || t.handle;
       if (t.label && !title.toLowerCase().includes(String(t.label).toLowerCase())) title += " — " + t.label;
       const inRows = rows.filter(r => r.available);
-      let img = state._images?.[t.handle] || "";
-      if (img.startsWith("//")) img = "https:" + img;
-      if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=168";
-      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1, tprio: t.size_priority || [], sprio: config.sizePriority || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
+      const img = fixImg(state._images?.[t.handle] || cat.get(t.handle)?.img);
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, quick: quick.includes(t.handle),
+        soon: !!cat.get(t.handle)?.soon, img, currency: config.currency || "", qty: t.quantity || 1, tprio: t.size_priority || [], sprio: config.sizePriority || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
     }
     lastData = cards;
+    lastSoon = [...cat.values()].filter(p => p.soon).sort((a, b) => String(b.pub).localeCompare(String(a.pub))).map(p => {
+      const rows = catRows(p).sort(variantSort);
+      return { handle: p.h, title: p.t, rows, inCount: rows.filter(r => r.available).length, img: fixImg(p.img), pub: p.pub,
+               soon: true, quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
+    });
+    catalogHandles = new Set(cat.keys());
     staleWarn = false;
     const latestDate = latest ? new Date(latest) : new Date();
     document.getElementById("updated").textContent = latestDate.toLocaleString("zh-TW", { hour12: false });
@@ -268,16 +305,22 @@ function render() {
   if (!lastData) return;
   const scrollY = window.scrollY;
   const terms = expandQuery(query.trim().toLowerCase()).split(/\s+/).filter(Boolean);
-  const shown = lastData.filter(c =>
-    (!onlyIn || c.inCount > 0) &&
+  const source = showSoon ? lastSoon : lastData;
+  const shown = source.filter(c =>
     (!terms.length || terms.some(q => c.title.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q) || c.search.includes(q) || c.rows.some(r => r.label.toLowerCase().includes(q))))
-  ).sort((a, b) =>
+  ).sort((a, b) => showSoon ? 0 :
+    (b.quick - a.quick) ||
     (b.inCount > 0) - (a.inCount > 0) ||
     (b.handle.startsWith("in-ear-wired-earbuds")) - (a.handle.startsWith("in-ear-wired-earbuds")) ||
     a.title.localeCompare(b.title)
   );
   const banner = staleWarn ? `<div class="err">更新失敗，顯示的是上次成功載入的資料。</div>` : "";
-  if (!shown.length) { list.innerHTML = banner + `<p class="note">沒有符合的商品。</p>`; return; }
+  if (!shown.length) {
+    list.innerHTML = banner + (showSoon
+      ? `<p class="note">目前商店沒有標示「即將發售」或剛上架還沒開賣的商品。<br>新品一上架（還沒開賣）就會出現在這裡，可先按「加入快選」。</p>`
+      : `<p class="note">沒有符合的商品。</p>`);
+    return;
+  }
   list.innerHTML = banner + shown.map(c => {
     const url = `https://${STORE}/products/${c.handle}`;
     const inRows = c.rows.filter(r => r.available);
@@ -293,35 +336,79 @@ function render() {
     const buyLabel = `直接結帳${c.rows.length > 1 ? `（${pickRows.length > 3 ? `${pickRows.length} 款` : pickRows.map(shortLabel).join("、")}）` : ""}${qtyLabel}`;
     return `<section class="card">
       <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="${esc(c.title)}" loading="lazy"></a>` : ""}<div class="info">
-      <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
-      <div class="meta">價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
+      <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}${c.soon ? `<span class="badge soon">即將發售</span>` : ""}${c.quick && !showSoon ? `<span class="badge quick">⭐ 快選</span>` : ""}</h2>
+      <div class="meta">${c.rows.length
+        ? `價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　${c.soon && !c.inCount ? "尚未開賣" : `有貨 ${c.inCount}/${c.rows.length} 款式`}`
+        : "還沒在商店目錄找到，上架後會自動顯示"}${c.pub && showSoon ? `　·　上架 ${new Date(c.pub).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" })}` : ""}${c.quick && !showSoon ? `<button class="linkbtn" data-unquick="${esc(c.handle)}">移除快選</button>` : ""}</div>
       <div class="variants">${c.rows.map(r => r.available
         ? `<button type="button" class="v in${pickIds.includes(String(r.id)) ? " sel" : ""}" data-handle="${esc(c.handle)}" data-id="${r.id}" aria-pressed="${pickIds.includes(String(r.id))}">${esc(r.label)}${pickIds.includes(String(r.id)) ? " ✓" : ""}</button>`
         : `<span class="v"><a href="${url}?variant=${r.id}">${esc(r.label)}</a></span>`).join("")}</div>
       </div></div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
-        ${pickRows.length
+        ${showSoon ? `<button type="button" class="btn star${c.quick ? " on" : ""}" data-quick="${esc(c.handle)}">${c.quick ? "已在快選" : "⭐ 加入快選"}</button>` : pickRows.length
           ? `<a class="btn buy" href="${cartHref}">${buyLabel}</a>`
-          : `<span class="btn buy disabled" aria-disabled="true">${inRows.length ? "請點選尺寸" : "直接結帳"}</span>`}
+          : `<span class="btn buy disabled" aria-disabled="true">${inRows.length ? "請點選尺寸" : c.rows.length ? (c.soon ? "尚未開賣" : "直接結帳") : "等待上架"}</span>`}
       </div>
     </section>`;
   }).join("");
   window.scrollTo(0, scrollY);
 }
 
+function addQuick(h) {
+  if (!quick.includes(h)) { quick.unshift(h); saveQuick(); }
+}
 document.getElementById("list").addEventListener("click", e => {
+  const add = e.target.closest("[data-quick]");
+  if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
+  const rm = e.target.closest("[data-unquick]");
+  if (rm) { quick = quick.filter(h => h !== rm.dataset.unquick); saveQuick(); toast("已移除快選。"); load(); return; }
   const chip = e.target.closest("button.v.in");
   if (!chip) return;
-  const c = lastData.find(x => x.handle === chip.dataset.handle);
+  const c = (showSoon ? lastSoon : lastData).find(x => x.handle === chip.dataset.handle);
   const inIds = c.rows.filter(r => r.available).map(r => String(r.id));
   const cur = (picked[c.handle] ?? defaultPick(c, c.rows.filter(r => r.available))).filter(id => inIds.includes(id));
   const id = chip.dataset.id;
   picked[c.handle] = cur.includes(id) ? cur.filter(x => x !== id) : inIds.filter(x => x === id || cur.includes(x));
   render();
 });
-document.getElementById("q").addEventListener("input", e => { query = e.target.value; render(); });
-document.getElementById("onlyIn").addEventListener("click", e => { onlyIn = !onlyIn; e.target.classList.toggle("on", onlyIn); e.target.setAttribute("aria-pressed", String(onlyIn)); render(); });
+// Pasting a product link adds it to 快選 instead of searching for the URL text.
+function handleLink(text) {
+  let u;
+  try { u = new URL(text.trim()); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const host = u.hostname.replace(/^www\./, "").toLowerCase();
+  const m = u.pathname.match(/\/products\/([A-Za-z0-9_-]+)/);
+  if (host !== STORE) {
+    toast(`網頁版目前只看得到 ${STORE}。${host} 請用桌面程式「設定 → 商店與商品」貼上，會自動檢查是不是 Shopify 並建議設定。`, true);
+    return true;
+  }
+  if (!m) { toast("這是商店首頁網址：請貼「商品頁」網址（網址裡有 /products/）。", true); return true; }
+  const h = m[1].toLowerCase();
+  const monitored = (lastData || []).some(c => c.handle === h && !c.quick);
+  if (monitored) { toast("這個商品已經在監測清單裡了。"); query = h; return true; }
+  addQuick(h);
+  toast(catalogHandles.has(h) ? "已加入快選（排在最上面）。" : "已加入快選。商店目錄裡還找不到，上架後會自動顯示庫存。");
+  showSoonView(false);
+  load();
+  return true;
+}
+const qEl = document.getElementById("q");
+qEl.addEventListener("input", e => {
+  if (/^\s*https?:\/\//i.test(e.target.value)) {
+    const text = e.target.value;
+    query = "";
+    if (handleLink(text)) { e.target.value = query; render(); return; }  // a monitored product stays filtered
+  }
+  query = e.target.value; render();
+});
+function showSoonView(on) {
+  showSoon = on;
+  const b = document.getElementById("soonBtn");
+  b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
+  render();
+}
+document.getElementById("soonBtn").addEventListener("click", () => showSoonView(!showSoon));
 document.getElementById("refresh").addEventListener("click", load);
 
 // ----- 結帳設定面板 -----
