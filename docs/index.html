@@ -25,7 +25,8 @@
   .card { background:rgba(255,255,255,.94); border-radius:22px; padding:14px 16px; margin:12px 0; box-shadow:0 6px 18px rgba(70,100,160,.18); }
   .card h2 { margin:0 0 4px; font-size:16px; }
   .card .head { display:flex; gap:12px; align-items:flex-start; }
-  .card img.thumb { width:84px; height:84px; object-fit:cover; border-radius:10px; flex:0 0 auto; background:#eee; }
+  .card .info { flex:1; min-width:0; }
+  .card img.thumb { width:132px; height:132px; object-fit:cover; border-radius:10px; flex:0 0 auto; background:#eee; }
   .card h2 a { color:#1a4f9c; text-decoration:none; }
   .meta { font-size:13px; color:#555; margin-bottom:8px; }
   .variants { display:flex; flex-wrap:wrap; gap:6px; }
@@ -36,7 +37,9 @@
   .actions { margin-top:10px; display:flex; gap:8px; }
   .btn { flex:1; text-align:center; text-decoration:none; padding:11px; border-radius:999px; font-size:15px; background:#fff; color:#111; border:1px solid #d7e2f5; font-weight:600; }
   .btn.buy { background:#111; color:#fff; border-color:#111; }
-  .btn.disabled { background:#ccc; pointer-events:none; }
+  .btn.disabled { background:#ccc; border-color:#ccc; pointer-events:none; }
+  .btn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @media (max-width:420px) { .card img.thumb { width:108px; height:108px; } .v, button.v { font-size:13px; padding:8px 11px; } .btn { font-size:14px; } }
   button.v { border:0; font:inherit; font-size:14px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
   .v.in.sel { background:#1f8a3d; color:#fff; }
   .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
@@ -191,13 +194,13 @@ function render() {
     const priceRange = prices.length && Math.max(...prices) !== minPrice;
     const buyLabel = `直接結帳${c.rows.length > 1 ? `（${pickRows.length > 3 ? `${pickRows.length} 款` : pickRows.map(shortLabel).join("、")}）` : ""}${qtyLabel}`;
     return `<section class="card">
-      <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="${esc(c.title)}" loading="lazy"></a>` : ""}<div>
+      <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="${esc(c.title)}" loading="lazy"></a>` : ""}<div class="info">
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}</h2>
       <div class="meta">價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　有貨 ${c.inCount}/${c.rows.length} 款式</div>
-      </div></div>
       <div class="variants">${c.rows.map(r => r.available
         ? `<button type="button" class="v in${pickIds.includes(String(r.id)) ? " sel" : ""}" data-handle="${esc(c.handle)}" data-id="${r.id}" aria-pressed="${pickIds.includes(String(r.id))}">${esc(r.label)}${pickIds.includes(String(r.id)) ? " ✓" : ""}</button>`
         : `<span class="v"><a href="${url}?variant=${r.id}">${esc(r.label)}</a></span>`).join("")}</div>
+      </div></div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
         ${pickRows.length
