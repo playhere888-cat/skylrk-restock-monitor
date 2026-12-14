@@ -56,7 +56,8 @@ PROFILE_FIELDS = (  # (settings key, label) for the shipping pre-fill form
     ("city", "城市"), ("province", "州／省"),
     ("zip", "郵遞區號"), ("country", "國家（例：United States）"),
 )
-BROWSERS = (("default", "系統預設瀏覽器"), ("chrome", "Google Chrome"), ("edge", "Microsoft Edge"))
+BROWSERS = (("default", "系統預設瀏覽器"), ("chrome", "Google Chrome"), ("edge", "Microsoft Edge")) + (
+    (("safari", "Safari"),) if sys.platform == "darwin" else ())
 WEEKDAY_CHOICES = (("每天", -1),) + tuple((d, i) for i, d in enumerate(core.WEEKDAYS_ZH))
 
 
@@ -64,6 +65,10 @@ def _browser_command(kind, profile=""):
     """argv prefix that opens a URL in the user's own Chrome / Edge (with a
     chosen profile, so saved addresses and wallets autofill), or None."""
     exe = None
+    if kind == "safari":
+        # Safari has no command-line profile switch: it opens in the profile in
+        # use; its own AutoFill (contact card) and Apple Pay fill the checkout.
+        return ["open", "-a", "Safari"] if sys.platform == "darwin" else None
     if sys.platform == "darwin":
         app = {"chrome": "Google Chrome", "edge": "Microsoft Edge"}.get(kind)
         if not app or not Path(f"/Applications/{app}.app").exists():
@@ -1039,7 +1044,8 @@ class MonitorApp:
 
         # -- 1. how the checkout page opens --
         sec = section("結帳頁開啟方式",
-                      "用你平常的 Chrome / Edge 開，瀏覽器存的地址、Google Pay、Shop Pay 會自動跳出來。")
+                      "用你平常的瀏覽器開，存好的地址與 Google Pay／Apple Pay／Shop Pay 會自動跳出來。"
+                      + ("Safari 不能指定設定檔，會用目前開著的那個。" if sys.platform == "darwin" else ""))
         tk.Checkbutton(sec, text="補貨時自動開結帳頁（依尺寸優先順序挑尺寸）", variable=self.auto_open_var,
                        command=self._save_auto_open, bg=CARD, activebackground=CARD,
                        highlightthickness=0, bd=0).grid(
