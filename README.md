@@ -1,7 +1,7 @@
 # SKYLRK 補貨監測機器人
 
 監測 [skylrk.com](https://skylrk.com/)（Shopify 商店）的商品補貨與上新：
-缺貨 → 有貨時透過 Discord Webhook 通知，補貨或上新時附商品頁、加入購物車與手機監測網頁連結。
+缺貨 → 有貨、上新、降價時透過 **Discord Webhook 和／或 Telegram Bot** 通知，附商品頁、加入購物車與手機監測網頁連結。
 
 ## 桌面程式（推薦給一般使用者）
 
@@ -15,7 +15,15 @@
 按「開始」即監測（間隔可調，最低 30 秒）；補貨或上新時跳卡片通知，
 並可勾選「補貨自動開啟結帳頁」——自動用瀏覽器打開已加入購物車的結帳頁，
 用 Shop Pay 點一下即可付款（程式不會自動付款、不儲存卡號）。
-想要 Discord 通知，在「設定」貼上自己的 Discord Webhook URL（只存在本機，不上傳）。
+通知管道在「設定」裡填（只存在本機 settings.json，不上傳），可以只開一個或兩個都開：
+
+- **Discord**：貼上自己的 Discord Webhook URL。
+- **Telegram**：在 Telegram 找 @BotFather 建立 Bot、複製 Bot Token 貼上；接著對你的 Bot 傳一則訊息（例如 `/start`），回到設定按「自動偵測」帶入 Chat ID。
+- **價格變動通知**：預設「只通知降價」（忽略 1% 以下的匯率雜訊），可改成漲跌都通知或關閉。
+
+其他：狀態列會顯示「被商店限流中（429）」並自動把檢查間隔暫時拉長（×2、×4，最多 ×8），恢復後回到原設定；
+「紀錄」按鈕可回顧最近的補貨／上新／價格變動（存在本機 `events.log`）。
+不想被自動跳轉的話，取消勾選「補貨自動開啟結帳頁」即可只收通知。
 
 ## 手機監測網頁
 
@@ -44,6 +52,7 @@ Shopify 商店公開商品 JSON：`https://skylrk.com/products/<handle>.js`，
 1. Fork 或把這個 repo 推到自己的 GitHub。
 2. Discord 建 Webhook：頻道設定 → 整合 → Webhook → 複製 URL。
 3. GitHub repo → Settings → Secrets and variables → Actions → 新增 `DISCORD_WEBHOOK_URL`（不要寫進程式碼）。
+   要 Telegram 通知就再加 `TELEGRAM_BOT_TOKEN` 和 `TELEGRAM_CHAT_ID`（Chat ID 可用 `python3 -m skylrk_monitor telegram-chat-id --token <token>` 查）。
 4. Actions 頁籤 → 啟用 workflow。它每 5 分鐘檢查一次，也可以按 Run workflow 手動跑。
 5. 先手動跑一次，確認 Discord 有收到（或 log 顯示目前庫存）。
 
@@ -52,8 +61,10 @@ Shopify 商店公開商品 JSON：`https://skylrk.com/products/<handle>.js`，
 ## 用法 B：本機 / VPS（30 秒起跳）
 
 ```bash
-export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-python3 -m skylrk_monitor test-notify        # 先測通知通不通
+export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."   # 可選
+export TELEGRAM_BOT_TOKEN="123456:ABC..."   TELEGRAM_CHAT_ID="123456789"  # 可選
+python3 -m skylrk_monitor test-notify        # 先測通知通不通（Discord / Telegram）
+python3 -m skylrk_monitor history            # 最近的補貨 / 上新 / 價格紀錄
 python3 -m skylrk_monitor status             # 看監測目標的即時庫存
 python3 -m skylrk_monitor list               # 列出監測目標
 python3 -m skylrk_monitor add https://skylrk.com/products/domo   # 新增監測商品
@@ -64,14 +75,15 @@ python3 -m skylrk_monitor gui                # 桌面 GUI
 ```
 
 也可以 `pip install .` 後直接用 `skylrk-monitor` 指令。舊指令 `python3 monitor.py` 仍可使用（GitHub Actions 用它跑 check）。
-間隔不要低於 30 秒，避免被商店限流（429）；機器人遇到 429 會退避重試。
+間隔不要低於 30 秒，避免被商店限流（429）；機器人遇到 429 會退避重試，`watch` 也會自動拉長間隔。
+價格變動通知可在 `config.json` 設 `"price_alerts": "drop"`（預設）／`"any"`／`"off"`。
 
 桌面程式打包：`.github/workflows/build-app.yml` 已設定好，在 Actions 頁籤手動執行
 「Build desktop app」即可重新打包 Windows／macOS 版並更新 Release 下載連結。
 
 ## 檔案
 
-- `skylrk_monitor/core.py` — 核心邏輯（抓取、比對、Discord 通知）
+- `skylrk_monitor/core.py` — 核心邏輯（抓取、比對、Discord / Telegram 通知、限流狀態、事件紀錄）
 - `skylrk_monitor/cli.py` — 命令列介面（check / watch / status / add / remove / serve…）
 - `skylrk_monitor/web.py` — 本機網頁介面
 - `skylrk_monitor/gui.py` — 桌面 GUI
@@ -84,6 +96,6 @@ python3 -m skylrk_monitor gui                # 桌面 GUI
 
 ## 之後可加
 
-- 多商店監測（config 加 target 即可）
-- Telegram / LINE / Email 通知
-- 價格變動通知
+- 多商店監測（通用 Shopify 版）
+- LINE 通知：LINE Notify 已於 2025/3/31 停止服務，要做得改用 LINE Messaging API（官方帳號，有免費則數上限）
+- Email 通知

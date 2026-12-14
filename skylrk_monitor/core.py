@@ -4,8 +4,9 @@ Shopify stores expose a public product JSON at
 https://<store>/products/<handle>.js where each variant carries an
 `available` boolean and a price in cents. The monitor polls that
 endpoint for the targets in config.json, compares against state.json,
-and sends a Discord webhook message only when a variant flips from
-sold out to available. No third-party packages.
+and notifies (Discord webhook and/or Telegram bot) when a variant flips
+from sold out to available, a new product is listed, or a price drops.
+No third-party packages.
 """
 
 import json
@@ -57,6 +58,7 @@ except OSError:
     pass
 DEFAULT_CONFIG = DATA_DIR / "config.json"
 DEFAULT_STATE = DATA_DIR / "state.json"
+DEFAULT_EVENT_LOG = DATA_DIR / "events.log"
 
 
 def migrate_legacy_file(name):
@@ -312,7 +314,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 
@@ -368,6 +370,21 @@ def _new_product_payload(store, product, currency=""):
     }
 
 
+def _price_payload(store, product, variant, old_price, currency="", label=None, quantity=1):
+    p = _restock_payload(store, product, variant, currency, label, quantity)
+    p.update(kind="price", old_price=old_price, available=bool(variant.get("available")))
+    return p
+
+
+def price_change_wanted(mode, old, new):
+    """mode: 'drop' (default) | 'any' | 'off'. Ignores sub-1% jitter."""
+    if mode == "off" or not isinstance(old, int) or not isinstance(new, int) or old <= 0 or old == new:
+        return False
+    if abs(new - old) * 100 < old:  # < 1% (currency rounding noise)
+        return False
+    return new < old if mode != "any" else True
+
+
 def _send_payload(webhook_url, p):
     store = p["store"]
     price_text = fmt_price(p.get("price")) + (f" {p['currency']}" if p.get("currency") else "")
@@ -384,6 +401,26 @@ def _send_payload(webhook_url, p):
                 {"name": "有貨", "value": p["label"], "inline": True},
                 {"name": "網站", "value": product_url, "inline": False},
                 {"name": "手機監測網頁", "value": DASHBOARD_URL, "inline": False},
+            ],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    elif p["kind"] == "price":
+        product_url = f"https://{store}/products/{p['handle']}?variant={p['variant_id']}"
+        old_text = fmt_price(p.get("old_price")) + (f" {p['currency']}" if p.get("currency") else "")
+        drop = (p.get("price") or 0) < (p.get("old_price") or 0)
+        desc = f"[{p['title']}]({product_url})"
+        if p.get("available"):
+            desc += f"\n[直接結帳](https://{store}/cart/{p['variant_id']}:{p.get('quantity', 1)}?checkout)"
+        embed = {
+            "title": f"{'降價' if drop else '漲價'}通知　{store}",
+            "url": product_url,
+            "description": desc,
+            "color": 0xE67E22 if drop else 0x95A5A6,
+            "fields": [
+                {"name": "價格", "value": f"{old_text} → {price_text}", "inline": True},
+                {"name": "款式", "value": p["label"], "inline": True},
+                {"name": "庫存", "value": "有貨" if p.get("available") else "缺貨", "inline": True},
+                {"name": "網站", "value": product_url, "inline": False},
             ],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -419,13 +456,154 @@ def send_new_product_discord(webhook_url, store, product, currency=""):
     return _send_payload(webhook_url, _new_product_payload(store, product, currency))
 
 
-def _flush_pending(state, webhook_url, log):
+# ---------- Telegram ----------
+
+TELEGRAM_API = "https://api.telegram.org"
+
+
+def telegram_from_env():
+    """(bot_token, chat_id) from TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID, or None."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    return (token, chat) if token and chat else None
+
+
+def _normalize_telegram(telegram):
+    if not telegram:
+        return None
+    if isinstance(telegram, dict):
+        telegram = (telegram.get("token") or telegram.get("bot_token"), telegram.get("chat_id"))
+    try:
+        token, chat = telegram
+    except (TypeError, ValueError):
+        return None
+    token, chat = str(token or "").strip(), str(chat or "").strip()
+    return (token, chat) if token and chat else None
+
+
+def _telegram_call(token, method, payload):
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{TELEGRAM_API}/bot{token}/{method}", data=data,
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return bool(body.get("ok"))
+    except Exception:  # noqa: BLE001 - notification failures must never crash monitoring
+        return False
+
+
+def _esc(text):
+    return (str(text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _telegram_text(p):
+    """(html_text, buttons) for a queued alert payload."""
+    store = p["store"]
+    price_text = fmt_price(p.get("price")) + (f" {p['currency']}" if p.get("currency") else "")
+    if p["kind"] == "restock":
+        product_url = f"https://{store}/products/{p['handle']}?variant={p['variant_id']}"
+        cart_url = f"https://{store}/cart/{p['variant_id']}:{p['quantity']}?checkout"
+        lines = [f"🟢 <b>補貨通知</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
+                 f"款式：{_esc(p['label'])}", f"價格：{_esc(price_text)}"]
+        buttons = [("直接結帳", cart_url), ("商品頁", product_url)]
+    elif p["kind"] == "price":
+        product_url = f"https://{store}/products/{p['handle']}?variant={p['variant_id']}"
+        cart_url = f"https://{store}/cart/{p['variant_id']}:{p.get('quantity', 1)}?checkout"
+        old_text = fmt_price(p.get("old_price")) + (f" {p['currency']}" if p.get("currency") else "")
+        arrow = "📉 降價" if (p.get("price") or 0) < (p.get("old_price") or 0) else "📈 漲價"
+        lines = [f"{arrow}通知　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
+                 f"款式：{_esc(p['label'])}", f"價格：{_esc(old_text)} → <b>{_esc(price_text)}</b>",
+                 "目前" + ("有貨" if p.get("available") else "缺貨")]
+        buttons = [("商品頁", product_url)] + ([("直接結帳", cart_url)] if p.get("available") else [])
+    else:
+        product_url = f"https://{store}/products/{p['handle']}"
+        stock = f"有貨 {p['avail']}/{p['total']} 款式" if p.get("total") else "尚無款式資訊"
+        lines = [f"🟡 <b>上新通知</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
+                 f"價格：{_esc(price_text)}", f"庫存：{_esc(stock)}"]
+        buttons = [("商品頁", product_url)]
+        if p.get("first_vid"):
+            buttons.insert(0, ("直接結帳", f"https://{store}/cart/{p['first_vid']}:1?checkout"))
+    return "\n".join(lines), buttons
+
+
+def _send_telegram_payload(telegram, p):
+    tg = _normalize_telegram(telegram)
+    if not tg:
+        return False
+    token, chat = tg
+    text, buttons = _telegram_text(p)
+    markup = {"inline_keyboard": [[{"text": t, "url": u} for t, u in buttons]]}
+    if p.get("image"):
+        if _telegram_call(token, "sendPhoto", {"chat_id": chat, "photo": p["image"], "caption": text[:1024],
+                                               "parse_mode": "HTML", "reply_markup": markup}):
+            return True
+    return _telegram_call(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                                 "disable_web_page_preview": True, "reply_markup": markup})
+
+
+def send_status_telegram(telegram, store, lines, title="監測啟動"):
+    tg = _normalize_telegram(telegram)
+    if not tg:
+        return False
+    token, chat = tg
+    # Discord-style [text](url) links -> plain text for Telegram.
+    plain = [re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", ln) for ln in (lines or ["（尚無監測目標）"])]
+    body = "\n".join(_esc(x) for x in plain)
+    if len(body) > 3500:
+        body = body[:3500] + "\n…"
+    text = f"<b>{_esc(title)}</b>　{_esc(store)}\n{body}\n\n手機監測網頁：{DASHBOARD_URL}"
+    return _telegram_call(token, "sendMessage", {"chat_id": chat, "text": text, "parse_mode": "HTML",
+                                                 "disable_web_page_preview": True})
+
+
+def telegram_detect_chat_id(token):
+    """After the user sends any message to their bot, return that chat's id (or None)."""
+    token = (token or "").strip()
+    if not token:
+        return None
+    try:
+        data = _fetch_json(f"{TELEGRAM_API}/bot{token}/getUpdates", retries=1)
+    except Exception:  # noqa: BLE001
+        return None
+    for upd in reversed(data.get("result") or []):
+        msg = upd.get("message") or upd.get("channel_post") or upd.get("my_chat_member") or {}
+        chat = msg.get("chat") or {}
+        if chat.get("id") is not None:
+            return str(chat["id"])
+    return None
+
+
+# ---------- delivery queue (all channels) ----------
+
+def _channels(webhook_url, telegram):
+    out = []
+    if webhook_url:
+        out.append("discord")
+    if _normalize_telegram(telegram):
+        out.append("telegram")
+    return out
+
+
+def _queue_alert(state, payload, webhook_url, telegram):
+    chans = _channels(webhook_url, telegram)
+    if chans:
+        payload["channels"] = chans
+        state.setdefault("_pending", []).append(payload)
+
+
+def _flush_pending(state, webhook_url, log, telegram=None):
     """Send queued alerts whose retry time has come; keep failures queued.
 
-    A restock alert must never be lost because Discord was briefly down:
-    failed sends stay in state["_pending"] and retry with backoff.
+    A restock alert must never be lost because Discord/Telegram was briefly
+    down: each payload remembers which channels still need it
+    (p["channels"]) and retries with backoff until every channel got it.
     """
-    if not webhook_url:
+    configured = set(_channels(webhook_url, telegram))
+    if not configured:
         return
     pending = state.get("_pending") or []
     if not pending:
@@ -440,24 +618,66 @@ def _flush_pending(state, webhook_url, log):
             p["queued_at"] = now_ts
             queued_at = now_ts
         if now_ts - queued_at > 7 * 86400:
-            log(f"    -> Discord: dropped stale queued alert ({p['kind']} {p.get('handle')})")
+            log(f"    -> notify: dropped stale queued alert ({p['kind']} {p.get('handle')})")
             continue
         if p.get("next_retry", 0) > now_ts:
             remaining.append(p)
             continue
-        ok = False
-        try:
-            ok = _send_payload(webhook_url, p)
-        except Exception:  # noqa: BLE001
-            ok = False
-        if ok:
-            log(f"    -> Discord: sent ({p['kind']} {p.get('handle')})")
-        else:
+        # Payloads from older versions carry no channel list: they were Discord-only.
+        todo = [c for c in (p.get("channels") or ["discord"]) if c in configured]
+        failed = []
+        for chan in todo:
+            try:
+                ok = _send_payload(webhook_url, p) if chan == "discord" else _send_telegram_payload(telegram, p)
+            except Exception:  # noqa: BLE001
+                ok = False
+            name = "Discord" if chan == "discord" else "Telegram"
+            if ok:
+                log(f"    -> {name}: sent ({p['kind']} {p.get('handle')})")
+            else:
+                failed.append(chan)
+                log(f"    -> {name}: failed ({p['kind']} {p.get('handle')})")
+        if failed:
+            p["channels"] = failed
             p["attempts"] = int(p.get("attempts", 0)) + 1
             p["next_retry"] = now_ts + min(60 * (2 ** p["attempts"]), 1800)
             remaining.append(p)
-            log(f"    -> Discord: failed, queued for retry #{p['attempts']} ({p['kind']} {p.get('handle')})")
+            log(f"    -> queued for retry #{p['attempts']} ({', '.join(failed)})")
     state["_pending"] = remaining[-100:]  # cap: drop oldest beyond 100
+
+
+# ---------- event log (補貨紀錄) ----------
+
+def append_event_log(path, event, max_bytes=1_000_000):
+    """Append one JSON line to the local history log; trims itself when large."""
+    if not path:
+        return
+    p = Path(path)
+    try:
+        if p.exists() and p.stat().st_size > max_bytes:
+            lines = p.read_text(encoding="utf-8").splitlines()
+            p.write_text("\n".join(lines[len(lines) // 2:]) + "\n", encoding="utf-8")
+        with p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # history is a convenience; never break monitoring
+
+
+def read_event_log(path=DEFAULT_EVENT_LOG, limit=200):
+    """Newest-first list of logged events."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError):
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+        if len(out) >= limit:
+            break
+    return out
 
 
 def send_status_discord(webhook_url, store, lines, title="監測啟動"):
@@ -484,23 +704,64 @@ def send_status_discord(webhook_url, store, lines, title="監測啟動"):
 
 # ---------- check loop ----------
 
-def check_once(config, state, webhook_url, log=print):
+def _is_rate_limit(err):
+    return isinstance(err, urllib.error.HTTPError) and err.code == 429
+
+
+def _update_health(state, attempts, failures, rate_limited, last_error, now):
+    """Track consecutive failed rounds and 429s in state["_health"] for the UIs."""
+    h = state.get("_health") if isinstance(state.get("_health"), dict) else {}
+    # A round "fails" when at least half of its requests failed (network down / blocked).
+    round_failed = failures > 0 and failures * 2 >= attempts
+    h["fail_streak"] = int(h.get("fail_streak", 0)) + 1 if round_failed else 0
+    h["rate_limited"] = bool(rate_limited)
+    h["rate_limit_streak"] = int(h.get("rate_limit_streak", 0)) + 1 if rate_limited else 0
+    h["failures"] = failures
+    h["attempts"] = attempts
+    if rate_limited:
+        h["last_429"] = now
+    if last_error:
+        h["last_error"] = last_error[:300]
+    if not round_failed:
+        h["last_ok"] = now
+    state["_health"] = h
+
+
+def backoff_factor(state):
+    """How much to stretch the polling interval after repeated 429s (1, 2, 4, max 8)."""
+    h = state.get("_health") or {}
+    streak = int(h.get("rate_limit_streak", 0)) if isinstance(h, dict) else 0
+    return min(8, 2 ** streak) if streak else 1
+
+
+def check_once(config, state, webhook_url, log=print, telegram=None, event_log=None):
     store = config["store"]
     currency = config.get("currency", "")
+    price_mode = str(config.get("price_alerts", "drop")).lower()
     now = datetime.now(timezone.utc).isoformat()
     summary_lines, new_lines = [], []
+    attempts = failures = 0
+    rate_limited = False
+    last_error = ""
+
+    def _event(kind, **data):
+        append_event_log(event_log, {"time": now, "kind": kind, "store": store, **data})
 
     # Retry alerts that failed to send in earlier rounds.
-    _flush_pending(state, webhook_url, log)
+    _flush_pending(state, webhook_url, log, telegram)
 
     # --- new-product (上新) detection ---
     # Baseline the catalog silently the first time; afterwards any handle
     # not seen before triggers an 上新通知 and is auto-added to restock
     # monitoring via state["_auto_handles"].
+    attempts += 1
     try:
         catalog = fetch_catalog(store, currency=currency)
     except Exception as e:  # noqa: BLE001
-        log(f"  ! catalog fetch failed: {e}")
+        failures += 1
+        rate_limited = rate_limited or _is_rate_limit(e)
+        last_error = f"catalog: {e}"
+        log(f"  ! catalog fetch failed{' (429 限流)' if _is_rate_limit(e) else ''}: {e}")
         catalog = []
     if catalog:
         handles = [p.get("handle") for p in catalog if p.get("handle")]
@@ -517,9 +778,9 @@ def check_once(config, state, webhook_url, log=print):
                     avail = [v for v in product.get("variants", []) if v.get("available")]
                     first_vid = avail[0].get("id") if avail else "-"
                     log(f"NEW_EVENT {h} {first_vid} {product.get('title')}")
-                    if webhook_url:
-                        state.setdefault("_pending", []).append(
-                            _new_product_payload(store, product, currency))
+                    _queue_alert(state, _new_product_payload(store, product, currency), webhook_url, telegram)
+                    _event("new", handle=h, title=product.get("title"),
+                           price=catalog_price_cents(product), currency=currency)
                     known.append(h)
                     if h not in auto:
                         auto.append(h)
@@ -553,8 +814,10 @@ def check_once(config, state, webhook_url, log=print):
         handle = target["handle"]
         log(f"[{now}] Checking {store}/products/{handle} ...")
         product, err = fetched.get(handle, (None, None))
+        attempts += 1
         if err is not None or product is None:
             if isinstance(err, urllib.error.HTTPError) and err.code == 404:
+                attempts -= 1  # delisted, not a connectivity problem
                 # Product removed from the store: drop its stale state so
                 # the dashboard does not keep showing a delisted product.
                 # If it ever returns, it baselines silently like a new add.
@@ -567,7 +830,10 @@ def check_once(config, state, webhook_url, log=print):
                     state["_auto_handles"].remove(handle)
                 log(f"  ! {handle}: 商品已下架（404），已清除舊狀態")
             else:
-                log(f"  ! fetch failed: {err}")
+                failures += 1
+                rate_limited = rate_limited or _is_rate_limit(err)
+                last_error = f"{handle}: {err}"
+                log(f"  ! fetch failed{' (429 限流)' if _is_rate_limit(err) else ''}: {err}")
             continue
         img = product_image(product)
         if img:
@@ -598,9 +864,21 @@ def check_once(config, state, webhook_url, log=print):
                 qty = sanitize_quantity(target.get("quantity"))
                 log(f"    -> 補貨! {product.get('title')} / {label}")
                 log(f"RESTOCK_EVENT {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
-                if webhook_url:
-                    state.setdefault("_pending", []).append(
-                        _restock_payload(store, product, variant, currency, label, qty))
+                _queue_alert(state, _restock_payload(store, product, variant, currency, label, qty),
+                             webhook_url, telegram)
+                _event("restock", handle=handle, variant_id=variant.get("id"), title=product.get("title"),
+                       label=label, price=variant.get("price"), currency=currency)
+            old_price = prev.get("price") if isinstance(prev, dict) else None
+            new_price = variant.get("price")
+            if old_price != new_price and isinstance(old_price, int) and isinstance(new_price, int):
+                _event("price", handle=handle, variant_id=variant.get("id"), title=product.get("title"),
+                       label=label, old_price=old_price, price=new_price, currency=currency)
+                if price_change_wanted(price_mode, old_price, new_price):
+                    qty = sanitize_quantity(target.get("quantity"))
+                    log(f"    -> 價格變動! {product.get('title')} / {label}: {fmt_price(old_price)} -> {fmt_price(new_price)}")
+                    log(f"PRICE_EVENT {handle} {variant.get('id')} {old_price} {new_price} {product.get('title')} / {label}")
+                    _queue_alert(state, _price_payload(store, product, variant, old_price, currency, label, qty),
+                                 webhook_url, telegram)
             state[key] = {"available": available, "price": variant.get("price"),
                           "title": variant.get("title") or label, "checked_at": now}
             product_url = f"https://{store}/products/{handle}?variant={variant.get('id')}"
@@ -609,7 +887,10 @@ def check_once(config, state, webhook_url, log=print):
             if was is None:
                 new_lines.append(line)
     # Send alerts queued during this round (failures stay queued for retry).
-    _flush_pending(state, webhook_url, log)
+    _flush_pending(state, webhook_url, log, telegram)
+    _update_health(state, attempts, failures, rate_limited, last_error, now)
+    if rate_limited:
+        log("RATE_LIMITED 商店回應 429（限流），下一輪會自動放慢檢查")
     # Prune state keys for handles no longer monitored (legacy key formats
     # like "skylrk.com:..." included) so stale entries cannot confuse checks.
     valid_handles = {t["handle"] for t in effective_targets}
@@ -622,21 +903,31 @@ def check_once(config, state, webhook_url, log=print):
             for h in list(meta.keys()):
                 if h not in valid_handles:
                     del meta[h]
-    if webhook_url and not state.get("_status_sent"):
-        if send_status_discord(webhook_url, store, summary_lines):
-            state["_status_sent"] = {"sent_at": now}
+    tg = _normalize_telegram(telegram)
+    if (webhook_url or tg) and not state.get("_status_sent"):
+        ok = False
+        if webhook_url and send_status_discord(webhook_url, store, summary_lines):
+            ok = True
             log("  -> Discord startup summary sent")
-    elif webhook_url and new_lines:
-        if send_status_discord(webhook_url, store, new_lines, title="新增監測"):
+        if tg and send_status_telegram(tg, store, summary_lines):
+            ok = True
+            log("  -> Telegram startup summary sent")
+        if ok:
+            state["_status_sent"] = {"sent_at": now}
+    elif (webhook_url or tg) and new_lines:
+        if webhook_url and send_status_discord(webhook_url, store, new_lines, title="新增監測"):
             log("  -> Discord new-targets summary sent")
+        if tg and send_status_telegram(tg, store, new_lines, title="新增監測"):
+            log("  -> Telegram new-targets summary sent")
     return state
 
 
-def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print):
+def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print, event_log=DEFAULT_EVENT_LOG):
     migrate_legacy_file(Path(state_path).name)
     config = load_config(config_path)
     state = load_json(state_path, {})
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    state = check_once(config, state, webhook_url, log=log)
+    state = check_once(config, state, webhook_url, log=log, telegram=telegram_from_env(),
+                       event_log=event_log)
     save_json(state_path, state)
     return state
