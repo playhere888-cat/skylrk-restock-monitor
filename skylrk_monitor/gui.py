@@ -56,6 +56,11 @@ PROFILE_FIELDS = (  # (settings key, label) for the shipping pre-fill form
     ("city", "城市"), ("province", "州／省"),
     ("zip", "郵遞區號"), ("country", "國家（例：United States）"),
 )
+ZH_PROFILE_FIELDS = (  # Taiwan shops validate these in Chinese (姓名 2～5 字、地址要有鄉鎮市區)
+    ("last_name", "姓（例：張）"), ("first_name", "名（例：承豪）"),
+    ("city", "縣市（例：台中市）"), ("zip", "郵遞區號"),
+    ("address1", "地址（要有區，例：北屯區…7樓）"), ("phone", "手機（例：0912345678）"),
+)
 BROWSERS = (("default", "系統預設瀏覽器"), ("chrome", "Google Chrome"), ("edge", "Microsoft Edge")) + (
     (("safari", "Safari"),) if sys.platform == "darwin" else ())
 WEEKDAY_CHOICES = (("每天", -1),) + tuple((d, i) for i, d in enumerate(core.WEEKDAYS_ZH))
@@ -314,12 +319,25 @@ class MonitorApp:
         self._scroll_feed(e, step or (-1 if e.delta > 0 else 1))
 
     def profile(self):
-        """Shipping pre-fill for checkout links (only what the user filled in)."""
+        """Shipping pre-fill for checkout links (only what the user filled in),
+        with the Chinese set for Taiwan shops and the Shop Pay (email only) mode."""
         prof = self.settings.get("profile")
-        return prof if isinstance(prof, dict) else {}
+        prof = dict(prof) if isinstance(prof, dict) else {}
+        zh = self.settings.get("profile_zh")
+        if isinstance(zh, dict) and zh:
+            prof["zh"] = zh
+        if self.settings.get("zh_sites"):
+            prof["zh_sites"] = list(self.settings["zh_sites"])
+        if self.settings.get("prefill_mode") == "email":
+            prof["mode"] = "email"
+        return prof
 
     def checkout_link(self, store, vid, qty):
-        return core.checkout_url(store, [(vid, qty)], self.profile())
+        try:
+            st = core.get_store(core.load_config(self.config_path), store) or {}
+        except Exception:  # noqa: BLE001 - a link without the store currency is still fine
+            st = {}
+        return core.checkout_url(store, [(vid, qty)], self.profile(), currency=st.get("currency", ""))
 
     def open_url(self, url):
         """Open in the chosen browser/profile; fall back to the system default.
@@ -704,7 +722,8 @@ class MonitorApp:
                     url = self.checkout_link(st["domain"], pick.get("id"), qty)
                     self.open_url(url)
                     took = time.time() - started
-                    filled = "，收件資料已預填" if self.profile() else "（可在「設定 → 搶購」填收件資料預填）"
+                    filled = ("，收件資料已預填" if core.profile_for_store(st["domain"], self.profile(), st.get("currency", ""))
+                              else "（可在「設定 → 搶購」填收件資料預填）")
                     self.events.put(("dry", (f"{product.get('title')} / {core.variant_label(t, pick)}",
                                              f"已開啟結帳頁{filled}。從查庫存到開啟共 {took:.1f} 秒。\n"
                                              "這只是演練：確認畫面後直接關掉結帳頁即可，不會付款。", url)))
@@ -1216,17 +1235,42 @@ class MonitorApp:
         sec = section("收件資料預填",
                       "開結帳頁時自動帶入（只存在這台電腦）。不存卡號，付款一律由你在結帳頁自己按。"
                       "部分商店的新版結帳頁可能只吃得進一部分。")
-        prof = self.profile()
+        prof = self.settings.get("profile") if isinstance(self.settings.get("profile"), dict) else {}
+        mode_var = tk.StringVar(value="email" if self.settings.get("prefill_mode") == "email" else "full")
+        mrow = tk.Frame(sec, bg=CARD)
+        mrow.grid(row=0, column=0, columnspan=2, sticky="w")
+        for val, text in (("full", "帶入全部資料"), ("email", "只帶 Email（Shop Pay：用你 Shop 帳號存的地址與付款）")):
+            tk.Radiobutton(mrow, text=text, value=val, variable=mode_var, bg=CARD, activebackground=CARD,
+                           highlightthickness=0, bd=0).pack(side="left", padx=(0, 10))
         prof_vars = {}
         for i, (key, text) in enumerate(PROFILE_FIELDS):
             r, c = divmod(i, 2)
-            clbl(sec, text, row=r * 2, column=c, padx=(0 if c == 0 else 12, 0), pady=(4, 0))
+            clbl(sec, text, row=r * 2 + 1, column=c, padx=(0 if c == 0 else 12, 0), pady=(4, 0))
             v = tk.StringVar(value=prof.get(key, ""))
-            tk.Entry(sec, textvariable=v).grid(row=r * 2 + 1, column=c, sticky="we",
+            tk.Entry(sec, textvariable=v).grid(row=r * 2 + 2, column=c, sticky="we",
                                                padx=(0 if c == 0 else 12, 0))
             prof_vars[key] = v
         sec.columnconfigure(0, weight=1)
         sec.columnconfigure(1, weight=1)
+
+        sec = section("台灣網站用的中文資料",
+                      "台灣的商店常要求中文姓名（2～5 字）、地址要有鄉鎮市區、縣市要寫「台中市」。"
+                      ".tw 網站、台幣商店和下面列的網站會改帶這組（Email 沿用上面），沒填的欄位沿用英文資料。")
+        zh = self.settings.get("profile_zh") if isinstance(self.settings.get("profile_zh"), dict) else {}
+        zh_vars = {}
+        for i, (key, text) in enumerate(ZH_PROFILE_FIELDS):
+            r, c = divmod(i, 2)
+            clbl(sec, text, row=r * 2, column=c, padx=(0 if c == 0 else 12, 0), pady=(4, 0))
+            v = tk.StringVar(value=zh.get(key, ""))
+            tk.Entry(sec, textvariable=v).grid(row=r * 2 + 1, column=c, sticky="we",
+                                               padx=(0 if c == 0 else 12, 0))
+            zh_vars[key] = v
+        n = len(ZH_PROFILE_FIELDS)
+        clbl(sec, "也用中文資料的網站（逗號分隔，例：shop.example.com）", row=n + 1, column=0, columnspan=2, pady=(6, 0))
+        sites_var = tk.StringVar(value=", ".join(self.settings.get("zh_sites") or []))
+        tk.Entry(sec, textvariable=sites_var).grid(row=n + 2, column=0, columnspan=2, sticky="we")
+        sec.columnconfigure(0, weight=1, uniform="zh")
+        sec.columnconfigure(1, weight=1, uniform="zh")
 
         # -- 3. drop countdown --
         sch = core.drop_schedule(self.settings.get("drop"))
@@ -1257,6 +1301,16 @@ class MonitorApp:
             self.settings["browser"] = browser_var.get()
             self.settings["chrome_profile"] = profile_dir_var.get().strip()
             self.settings["profile"] = {k: v.get().strip() for k, v in prof_vars.items() if v.get().strip()}
+            self.settings["profile_zh"] = {k: v.get().strip() for k, v in zh_vars.items() if v.get().strip()}
+            self.settings["prefill_mode"] = mode_var.get()
+            sites = []
+            for raw in re.split(r"[,，\s]+", sites_var.get()):
+                try:
+                    sites.append(core.normalize_domain(raw)) if raw.strip() else None
+                except ValueError:
+                    messagebox.showwarning("網站格式", f"看不懂的網站：{raw}", parent=win)
+                    return False
+            self.settings["zh_sites"] = sorted(set(sites))
             new = core.drop_schedule({
                 "enabled": drop_on.get(), "weekday": dict(WEEKDAY_CHOICES).get(day_var.get(), 3),
                 "time": time_var.get(), "before": before_var.get(), "after": after_var.get(),

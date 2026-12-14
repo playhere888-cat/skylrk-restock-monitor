@@ -1403,12 +1403,53 @@ PREFILL_FIELDS = (
 )
 
 
-def checkout_url(store, items, profile=None):
+ZH_FIELDS = ("last_name", "first_name", "city", "address1", "address2", "zip", "phone")
+
+
+def uses_zh_profile(store, zh_sites=(), currency=""):
+    """Taiwan shops validate names/addresses in Chinese (姓名 2～5 字、地址要有鄉鎮市區):
+    .tw domains, TWD stores and the user's own list get the Chinese profile."""
+    dom = str(store or "").lower()
+    dom = dom[4:] if dom.startswith("www.") else dom
+    if dom.endswith(".tw") or str(currency or "").upper() == "TWD":
+        return True
+    for site in zh_sites or ():
+        try:
+            site = normalize_domain(site)
+        except ValueError:
+            continue
+        site = site[4:] if site.startswith("www.") else site
+        if dom == site or dom.endswith("." + site):
+            return True
+    return False
+
+
+def profile_for_store(store, profile, currency=""):
+    """The pre-fill fields for one shop. `profile` holds the English fields plus
+    optional "zh" (Chinese fields for Taiwan shops), "zh_sites" (extra shops that
+    get them) and "mode" ("email" = Shop Pay: only the email, so the shop uses
+    the address and payment saved in your Shop account)."""
+    if not isinstance(profile, dict):
+        return {}
+    names = {n for n, _ in PREFILL_FIELDS}
+    base = {k: str(v).strip() for k, v in profile.items() if k in names and str(v or "").strip()}
+    if profile.get("mode") == "email":
+        return {"email": base["email"]} if base.get("email") else {}
+    zh = profile.get("zh") if isinstance(profile.get("zh"), dict) else {}
+    zh = {k: str(v).strip() for k, v in zh.items() if k in ZH_FIELDS and str(v or "").strip()}
+    if zh and uses_zh_profile(store, profile.get("zh_sites") or (), currency):
+        base.update(zh)
+        base["country"] = "Taiwan"
+        base.pop("province", None)
+    return base
+
+
+def checkout_url(store, items, profile=None, currency=""):
     """Cart permalink that lands on checkout with `items` [(variant_id, qty)]
     in the cart, optionally pre-filling contact/shipping fields from `profile`."""
     path = ",".join(f"{vid}:{sanitize_quantity(q)}" for vid, q in items)
-    params = [(key, str(profile[name]).strip()) for name, key in PREFILL_FIELDS
-              if profile and str(profile.get(name) or "").strip()]
+    profile = profile_for_store(store, profile, currency)
+    params = [(key, profile[name]) for name, key in PREFILL_FIELDS if profile.get(name)]
     query = "checkout" + ("&" + urllib.parse.urlencode(params) if params else "")
     return f"https://{store}/cart/{path}?{query}"
 

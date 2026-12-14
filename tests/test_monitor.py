@@ -1,5 +1,6 @@
 import copy
 import json
+import urllib.parse
 import sys
 import tempfile
 import unittest
@@ -697,6 +698,36 @@ class CatalogSnapshotTests(unittest.TestCase):
         finally:
             core.fetch_catalog, core.fetch_product_json = orig
         self.assertEqual([e["h"] for e in state["_catalog"]], ["a"])
+
+
+class PrefillProfileTests(unittest.TestCase):
+    PROF = {"email": "a@b.com", "first_name": "CHENG HAO", "last_name": "CHANG", "address1": "7F., No. 107",
+            "city": "Taichung City", "country": "Taiwan", "province": "X",
+            "zh": {"first_name": "承豪", "last_name": "張", "city": "台中市", "address1": "北屯區太原路三段107號7樓", "bogus": "x"},
+            "zh_sites": ["https://www.example-shop.com/collections/all"]}
+
+    def _q(self, url):
+        return dict(urllib.parse.parse_qsl(url.split("?", 1)[1]))
+
+    def test_english_profile_elsewhere(self):
+        q = self._q(core.checkout_url("skylrk.com", [(1, 1)], self.PROF))
+        self.assertEqual(q["checkout[shipping_address][first_name]"], "CHENG HAO")
+        self.assertEqual(q["checkout[shipping_address][province]"], "X")
+
+    def test_chinese_profile_for_taiwan_shops(self):
+        for store, cur in (("shop.foo.com.tw", ""), ("bar.com", "twd"), ("example-shop.com", ""), ("tw.example-shop.com", "")):
+            q = self._q(core.checkout_url(store, [(1, 1)], self.PROF, currency=cur))
+            self.assertEqual(q["checkout[shipping_address][first_name]"], "承豪", store)
+            self.assertEqual(q["checkout[shipping_address][city]"], "台中市")
+            self.assertEqual(q["checkout[shipping_address][country]"], "Taiwan")
+            self.assertNotIn("checkout[shipping_address][province]", q)
+            self.assertEqual(q["checkout[email]"], "a@b.com", "email kept from the main profile")
+        self.assertFalse(core.uses_zh_profile("notexample-shop.com", ["example-shop.com"]))
+
+    def test_shop_pay_mode_sends_email_only(self):
+        url = core.checkout_url("shop.foo.com.tw", [(1, 2)], dict(self.PROF, mode="email"))
+        self.assertEqual(self._q(url), {"checkout[email]": "a@b.com"})
+        self.assertTrue(url.startswith("https://shop.foo.com.tw/cart/1:2?checkout&"))
 
 
 class WebWatchTests(unittest.TestCase):

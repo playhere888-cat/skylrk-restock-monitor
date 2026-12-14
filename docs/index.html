@@ -102,6 +102,8 @@
   .sheet label { display:block; font-size:12px; color:#3d4c5f; margin:8px 0 3px; }
   .sheet input { width:100%; padding:9px 11px; border:1px solid #d7e2f5; border-radius:10px; font-size:16px; background:#fff; color:#14202e; }
   .sheet .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+  .sheet .modes label { display:flex; gap:8px; align-items:flex-start; font-size:13px; color:#14202e; margin:6px 0; }
+  .sheet .modes input { width:auto; margin:2px 0 0; flex:0 0 auto; }
   .sheet .row { display:flex; gap:8px; margin-top:10px; }
   .sheet .msg { font-size:13px; color:#0a7d2c; min-height:18px; margin-top:8px; line-height:1.5; }
   .sheet .msg.bad { color:#b42318; }
@@ -132,7 +134,18 @@
       <div class="sec">
         <h3>收件資料預填</h3>
         <p class="hint">按「直接結帳」時帶進結帳頁。只存在這個瀏覽器，不會上傳，也不存卡號；付款一律由你自己按。部分商店可能只吃得進一部分欄位。</p>
+        <div class="modes">
+          <label><input type="radio" name="fMode" value="full" checked> 帶入全部資料</label>
+          <label><input type="radio" name="fMode" value="email"> 只帶 Email（Shop Pay：用你 Shop 帳號存的地址與付款）</label>
+        </div>
         <div class="grid2" id="fProfile"></div>
+      </div>
+      <div class="sec">
+        <h3>台灣網站用的中文資料</h3>
+        <p class="hint">台灣的商店常要求中文姓名（2～5 字）、地址要有鄉鎮市區、縣市寫「台中市」。.tw 網站、台幣商店和下面列的網站會改帶這組（Email 沿用上面），沒填的欄位沿用上面的資料。</p>
+        <div class="grid2" id="fZh"></div>
+        <label for="fZhSites" style="margin-top:8px">也用中文資料的網站（逗號分隔）</label>
+        <input id="fZhSites" placeholder="shop.example.com" autocomplete="off" autocapitalize="none">
       </div>
       <div class="sec">
         <h3>測試</h3>
@@ -171,19 +184,45 @@ const PROFILE_FIELDS = [
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
-    return { sizes: Array.isArray(p.sizes) ? p.sizes : [], profile: p.profile && typeof p.profile === "object" ? p.profile : {} };
-  } catch { return { sizes: [], profile: {} }; }
+    const obj = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return { sizes: Array.isArray(p.sizes) ? p.sizes : [], profile: obj(p.profile), zh: obj(p.zh),
+             zhSites: Array.isArray(p.zhSites) ? p.zhSites : [], mode: p.mode === "email" ? "email" : "full" };
+  } catch { return { sizes: [], profile: {}, zh: {}, zhSites: [], mode: "full" }; }
 }
+const ZH_FIELDS = [
+  ["last_name", "姓（例：張）", "family-name"], ["first_name", "名（例：承豪）", "given-name"],
+  ["city", "縣市（例：台中市）", "address-level2"], ["zip", "郵遞區號", "postal-code"],
+  ["address1", "地址（要有區，例：北屯區…7樓）", "address-line1"], ["phone", "手機（例：0912345678）", "tel"],
+];
 let prefs = loadPrefs();
 const parseSizes = t => [...new Set(String(t || "").split(/[,，、>＞→\n]+/).map(x => x.trim()).filter(Boolean))];
 
 // Shopify cart permalink + optional checkout[...] pre-fill (same fields as the desktop app).
+// Same rules as the desktop app: Taiwan shops (.tw, TWD, or your list) get the Chinese set;
+// Shop Pay mode sends only the email so the shop uses what your Shop account saved.
+function usesZh(host) {
+  const h = String(host || "").toLowerCase().replace(/^www\./, "");
+  if (h.endsWith(".tw") || String(ghStores.get(h)?.currency || "").toUpperCase() === "TWD") return true;
+  return prefs.zhSites.some(x => { const s = String(x).toLowerCase().replace(/^www\./, ""); return h === s || h.endsWith("." + s); });
+}
+function profileFor(host) {
+  const out = {};
+  for (const [k] of PROFILE_FIELDS) { const v = String(prefs.profile[k] || "").trim(); if (v) out[k] = v; }
+  if (prefs.mode === "email") return out.email ? { email: out.email } : {};
+  const zh = Object.entries(prefs.zh).filter(([k, v]) => ZH_FIELDS.some(f => f[0] === k) && String(v).trim());
+  if (zh.length && usesZh(host)) {
+    for (const [k, v] of zh) out[k] = String(v).trim();
+    out.country = "Taiwan";
+    delete out.province;
+  }
+  return out;
+}
 function checkoutUrl(items, host = STORE) {
   const q = new URLSearchParams();
+  const prof = profileFor(host);
   for (const [k] of PROFILE_FIELDS) {
-    const v = String(prefs.profile[k] || "").trim();
-    if (!v) continue;
-    q.append(k === "email" ? "checkout[email]" : `checkout[shipping_address][${k}]`, v);
+    if (!prof[k]) continue;
+    q.append(k === "email" ? "checkout[email]" : `checkout[shipping_address][${k}]`, prof[k]);
   }
   const qs = q.toString();
   return `https://${host}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
@@ -318,7 +357,7 @@ async function load() {
       if (hostKey(st.domain) === hostKey(STORE)) continue;
       const bk = (state._stores || {})[st.id] || {};
       const items = catToItems(bk._catalog);
-      gh.set(hostKey(st.domain), { domain: st.domain, items, cat: new Map((bk._catalog || []).map(p => [p.h, p])),
+      gh.set(hostKey(st.domain), { domain: st.domain, currency: st.currency || "", items, cat: new Map((bk._catalog || []).map(p => [p.h, p])),
         checked: bk._last_check ? new Date(bk._last_check * 1000) : null, error: (bk._health || {}).last_error || "", web: st.alert_new === false });
     }
     ghStores = gh;
@@ -773,15 +812,27 @@ document.getElementById("refresh").addEventListener("click", load);
 const dlg = document.getElementById("setDlg"), msg = document.getElementById("setMsg");
 document.getElementById("fProfile").innerHTML = PROFILE_FIELDS.map(([k, label, ac]) =>
   `<div><label for="f_${k}">${label}</label><input id="f_${k}" autocomplete="${ac}"${k === "email" ? ' type="email"' : k === "phone" ? ' type="tel"' : ""}></div>`).join("");
+document.getElementById("fZh").innerHTML = ZH_FIELDS.map(([k, label, ac]) =>
+  `<div${k === "address1" ? ' style="grid-column:1/-1"' : ""}><label for="z_${k}">${label}</label><input id="z_${k}" autocomplete="${ac}"${k === "phone" ? ' type="tel"' : ""}></div>`).join("");
 function say(text, bad) { msg.textContent = text; msg.classList.toggle("bad", !!bad); }
 function fillForm() {
   document.getElementById("fSizes").value = prefs.sizes.join(", ");
   for (const [k] of PROFILE_FIELDS) document.getElementById("f_" + k).value = prefs.profile[k] || "";
+  for (const [k] of ZH_FIELDS) document.getElementById("z_" + k).value = prefs.zh[k] || "";
+  document.getElementById("fZhSites").value = prefs.zhSites.join(", ");
+  for (const r of document.querySelectorAll('input[name="fMode"]')) r.checked = r.value === prefs.mode;
 }
 function readForm() {
   const profile = {};
   for (const [k] of PROFILE_FIELDS) { const v = document.getElementById("f_" + k).value.trim(); if (v) profile[k] = v; }
-  return { sizes: parseSizes(document.getElementById("fSizes").value), profile };
+  const zh = {};
+  for (const [k] of ZH_FIELDS) { const v = document.getElementById("z_" + k).value.trim(); if (v) zh[k] = v; }
+  const zhSites = [...new Set(document.getElementById("fZhSites").value.split(/[,，\s]+/).map(x => {
+    x = x.trim(); if (!x) return "";
+    try { return new URL(/^https?:\/\//i.test(x) ? x : "https://" + x).hostname.toLowerCase(); } catch { return ""; }
+  }).filter(Boolean))];
+  const mode = document.querySelector('input[name="fMode"]:checked')?.value === "email" ? "email" : "full";
+  return { sizes: parseSizes(document.getElementById("fSizes").value), profile, zh, zhSites, mode };
 }
 function savePrefs() {
   prefs = readForm();
@@ -792,7 +843,7 @@ function savePrefs() {
   return true;
 }
 function markSetChip() {
-  const on = prefs.sizes.length || Object.keys(prefs.profile).length;
+  const on = prefs.sizes.length || Object.keys(prefs.profile).length || Object.keys(prefs.zh).length;
   document.getElementById("openSet").classList.toggle("set", !!on);
 }
 document.getElementById("openSet").addEventListener("click", () => {
@@ -803,7 +854,7 @@ document.getElementById("saveBtn").addEventListener("click", () => { if (savePre
 document.getElementById("clearBtn").addEventListener("click", () => {
   if (!confirm("清除這個瀏覽器裡的尺寸優先順序和收件資料？")) return;
   localStorage.removeItem(PREFS_KEY);
-  prefs = { sizes: [], profile: {} };
+  prefs = { sizes: [], profile: {}, zh: {}, zhSites: [], mode: "full" };
   fillForm(); picked = {}; markSetChip(); render(); say("已清除。");
 });
 document.getElementById("dryBtn").addEventListener("click", () => {
@@ -815,7 +866,7 @@ document.getElementById("dryBtn").addEventListener("click", () => {
   const inRows = c.rows.filter(r => r.available);
   const row = inRows.find(r => String(r.id) === defaultPick(c, inRows)[0]);
   window.open(checkoutUrl([[row.id, c.qty]]), "_blank", "noopener");
-  const n = Object.keys(prefs.profile).length;
+  const n = Object.keys(profileFor(c.host || STORE)).length;
   say(`已開啟「${c.title} / ${row.label.split(" / ").pop()}」的結帳頁` + (n ? `，帶入 ${n} 個收件欄位。` : "（還沒填收件資料）。") +
       "看完直接關掉，不會付款。");
 });
