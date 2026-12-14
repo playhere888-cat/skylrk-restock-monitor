@@ -459,14 +459,19 @@ def upcoming_hint(product):
 
 def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
     """Compact copy of the public catalog for the web page (quick picks by
-    pasted link, 即將發售 tab). A product is flagged "soon" when the shop
-    labels it (coming soon / pre-order / 即將…), or when it was listed in the
-    last `recent_days` days and has never been seen in stock."""
+    pasted link, 即將發售 tab). A sold-out product is flagged "soon" when the
+    shop labels it (coming soon / pre-order / 即將…), or when it appeared in
+    the catalog after monitoring started (within `recent_days`) and has never
+    been seen in stock. Products already listed when monitoring started are
+    never guessed as upcoming: they may simply be sold out."""
     try:
         now = datetime.fromisoformat(now_iso)
     except (TypeError, ValueError):
         now = datetime.now(timezone.utc)
     ever = set(state.get("_ever_avail") or [])
+    seen = state.get("_seen_at")
+    if not isinstance(seen, dict):  # first snapshot: everything listed now is the baseline
+        seen = {p.get("handle"): "baseline" for p in catalog if p.get("handle")}
     snap = []
     for p in catalog[:limit]:
         h = p.get("handle")
@@ -481,19 +486,22 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
             first = p["images"][0]
             img = first.get("src", "") if isinstance(first, dict) else str(first)
         pub = str(p.get("published_at") or p.get("created_at") or "")
+        first = seen.setdefault(h, now.isoformat())
         entry = {"h": h, "t": p.get("title") or h, "img": img, "pub": pub,
                  "v": [[v.get("id"), v.get("title") or "", bool(v.get("available")), _cents(v.get("price"))]
                        for v in vs[:40]]}
         recent = False
-        try:
-            recent = (now - datetime.fromisoformat(pub.replace("Z", "+00:00"))).days <= recent_days
-        except (TypeError, ValueError):
-            pass
+        if first != "baseline":
+            try:
+                recent = (now - datetime.fromisoformat(first)).days <= recent_days
+            except (TypeError, ValueError):
+                pass
         if not avail and (upcoming_hint(p) or (recent and h not in ever)):
             entry["soon"] = True
         snap.append(entry)
     handles = {e["h"] for e in snap}
     state["_ever_avail"] = sorted(ever & handles)
+    state["_seen_at"] = {h: v for h, v in seen.items() if h in handles}
     state["_catalog"] = snap
     return snap
 

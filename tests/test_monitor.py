@@ -673,9 +673,14 @@ class CatalogSnapshotTests(unittest.TestCase):
              "variants": [{"id": 4, "title": "L", "available": True, "price": "140.00"}]},
         ]
         state = {}
-        snap = core.catalog_snapshot(cat, state, now)
+        snap = core.catalog_snapshot(cat[1:], state, now)    # monitoring starts: baseline
+        self.assertEqual({e["h"] for e in snap if e.get("soon")}, {"tagged"},
+                         "sold-out products already listed are not guessed as upcoming")
+        snap = core.catalog_snapshot(cat, state, now)        # new-tee appears later
         soon = {e["h"] for e in snap if e.get("soon")}
-        self.assertEqual(soon, {"new-tee", "tagged"}, "recent & never in stock, or labelled by the shop")
+        self.assertEqual(soon, {"new-tee", "tagged"}, "new listing never in stock, or labelled by the shop")
+        later = core.catalog_snapshot(cat, state, "2027-03-01T00:00:00+00:00")
+        self.assertNotIn("new-tee", {e["h"] for e in later if e.get("soon")}, "stale after recent_days")
         self.assertEqual(snap[0]["v"], [[1, "M", False, 4500]])
         self.assertEqual(snap[0]["img"], "//cdn/x.jpg")
         self.assertEqual(state["_ever_avail"], ["live"])
