@@ -47,6 +47,7 @@
   .chip.set { background:#1f2d3d; color:#fff; }
   .toast { margin:0 12px; padding:9px 12px; border-radius:12px; background:#fff; color:#1a4f9c; font-size:14px; box-shadow:0 4px 12px rgba(70,100,160,.15); }
   .toast.bad { color:#b42318; }
+  .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
   .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
   .badge.soon { background:#efe7ff; color:#6d3fd1; }
   .badge.quick { background:#fff3d6; color:#9a6200; }
@@ -141,7 +142,7 @@ let prefs = loadPrefs();
 const parseSizes = t => [...new Set(String(t || "").split(/[,，、>＞→\n]+/).map(x => x.trim()).filter(Boolean))];
 
 // Shopify cart permalink + optional checkout[...] pre-fill (same fields as the desktop app).
-function checkoutUrl(items) {
+function checkoutUrl(items, host = STORE) {
   const q = new URLSearchParams();
   for (const [k] of PROFILE_FIELDS) {
     const v = String(prefs.profile[k] || "").trim();
@@ -149,7 +150,7 @@ function checkoutUrl(items) {
     q.append(k === "email" ? "checkout[email]" : `checkout[shipping_address][${k}]`, v);
   }
   const qs = q.toString();
-  return `https://${STORE}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
+  return `https://${host}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
 }
 let catalogHandles = new Set();
 let showSoon = false, query = "", lastData = null, lastSoon = [], loading = false, staleWarn = false;
@@ -157,6 +158,32 @@ let showSoon = false, query = "", lastData = null, lastSoon = [], loading = fals
 // ----- 快選：貼商品網址加入（只存在這個瀏覽器）-----
 const QUICK_KEY = "mnbot.quick.v1";
 let quick = (() => { try { const q = JSON.parse(localStorage.getItem(QUICK_KEY) || "[]"); return Array.isArray(q) ? q : []; } catch { return []; } })();
+// Other shops' products pasted into 快選 ("host/handle"): the page tries to read
+// their stock straight from the shop; when the shop does not allow that, the
+// card still links to the product and offers to copy the URL for the desktop app.
+const extCache = {};   // key -> { at, ok, title, img, rows }
+const extKey = (host, handle) => `${host}/${handle}`;
+async function fetchExternal(key) {
+  const [host, handle] = key.split("/");
+  try {
+    const r = await fetch(`https://${host}/products/${handle}.js`, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    let img = j.featured_image || (j.images || [])[0] || "";
+    if (img.startsWith("//")) img = "https:" + img;
+    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img,
+      rows: (j.variants || []).map(v => ({ label: v.title && v.title !== "Default Title" ? v.title : "單一款式",
+                                           id: String(v.id), price: v.price, available: !!v.available })) };
+  } catch {
+    extCache[key] = { at: Date.now(), ok: false };
+  }
+}
+async function refreshExternal() {
+  const due = quick.filter(k => k.includes("/") && (!extCache[k] || Date.now() - extCache[k].at > 55000));
+  if (!due.length) return false;
+  await Promise.all(due.map(fetchExternal));
+  return true;
+}
 function saveQuick() { try { localStorage.setItem(QUICK_KEY, JSON.stringify(quick)); } catch {} }
 let toastTimer = null;
 function toast(text, bad) {
@@ -185,7 +212,7 @@ function expandQuery(q) {
 }
 const SIZE_ORDER = { XS:0, S:1, M:2, L:3, XL:4, XXL:5, XXXL:6 };
 function variantSort(a, b) {
-  const la = a.label.split(" / ").pop().trim().toUpperCase(), lb = b.label.split(" / ").pop().trim().toUpperCase();
+  const la = sizeKey(a.label.split(" / ").pop()).toUpperCase(), lb = sizeKey(b.label.split(" / ").pop()).toUpperCase();
   const sa = SIZE_ORDER[la], sb = SIZE_ORDER[lb];
   if (sa !== undefined && sb !== undefined) return sa - sb;
   if (sa !== undefined) return -1;
@@ -231,7 +258,7 @@ async function load() {
     const targets = [...(config.targets || [])];
     const known = new Set(targets.map(t => t.handle));
     for (const h of (state._auto_handles || [])) if (!known.has(h)) { targets.push({ handle: h, variants: [], auto: true }); known.add(h); }
-    for (const h of quick) if (!known.has(h)) { targets.push({ handle: h, variants: [], quick: true }); known.add(h); }
+    for (const h of quick) if (!h.includes("/") && !known.has(h)) { targets.push({ handle: h, variants: [], quick: true }); known.add(h); }
     const cat = new Map((state._catalog || []).map(p => [p.h, p]));
     const catRows = p => (p?.v || []).map(([id, title, av, price]) =>
       ({ label: title && title !== "Default Title" ? title : "單一款式", id: String(id), price, available: !!av }));
@@ -267,6 +294,14 @@ async function load() {
       cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, quick: quick.includes(t.handle),
         soon: !!cat.get(t.handle)?.soon, img, currency: config.currency || "", qty: t.quantity || 1, tprio: t.size_priority || [], sprio: config.sizePriority || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
     }
+    for (const key of quick.filter(k => k.includes("/"))) {
+      const [host, handle] = key.split("/");
+      const x = extCache[key] || {};
+      const rows = (x.rows || []).slice().sort(variantSort);
+      cards.push({ handle: key, host, ext: true, extOk: x.ok, checking: !x.at, title: x.title || handle.replace(/-/g, " ").toUpperCase(),
+        rows, inCount: rows.filter(r => r.available).length, quick: true, img: x.img || "", currency: "", qty: 1,
+        tprio: [], sprio: [], search: (host + " " + handle).toLowerCase() });
+    }
     lastData = cards;
     lastSoon = [...cat.values()].filter(p => p.soon).sort((a, b) => String(b.pub).localeCompare(String(a.pub))).map(p => {
       const rows = catRows(p).sort(variantSort);
@@ -287,6 +322,7 @@ async function load() {
       age.textContent = "";
     }
     render();
+    refreshExternal().then(changed => { if (changed) load(); });
   } catch (e) {
     if (lastData) {
       // Keep showing the last good data; only flag that this refresh failed.
@@ -322,23 +358,25 @@ function render() {
     return;
   }
   list.innerHTML = banner + shown.map(c => {
-    const url = `https://${STORE}/products/${c.handle}`;
+    const host = c.host || STORE;
+    const url = `https://${host}/products/${c.handle.split("/").pop()}`;
     const inRows = c.rows.filter(r => r.available);
     const inIds = inRows.map(r => String(r.id));
     const pickIds = (picked[c.handle] ?? defaultPick(c, inRows)).filter(id => inIds.includes(id));
     const pickRows = inRows.filter(r => pickIds.includes(String(r.id)));
     const shortLabel = r => esc(r.label.split(" / ").pop());
     const qtyLabel = c.qty > 1 ? ` ×${c.qty}` : "";
-    const cartHref = checkoutUrl(pickRows.map(r => [r.id, c.qty]));
+    const cartHref = checkoutUrl(pickRows.map(r => [r.id, c.qty]), host);
     const prices = c.rows.map(r => r.price).filter(p => p > 0);
     const minPrice = prices.length ? Math.min(...prices) : 0;
     const priceRange = prices.length && Math.max(...prices) !== minPrice;
     const buyLabel = `直接結帳${c.rows.length > 1 ? `（${pickRows.length > 3 ? `${pickRows.length} 款` : pickRows.map(shortLabel).join("、")}）` : ""}${qtyLabel}`;
     return `<section class="card">
       <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="${esc(c.title)}" loading="lazy"></a>` : ""}<div class="info">
-      <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}${c.soon ? `<span class="badge soon">即將發售</span>` : ""}${c.quick && !showSoon ? `<span class="badge quick">⭐ 快選</span>` : ""}</h2>
+      <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}${c.soon ? `<span class="badge soon">即將發售</span>` : ""}${c.quick && !showSoon ? `<span class="badge quick">⭐ 快選</span>` : ""}${c.ext ? `<span class="badge host">${esc(host)}</span>` : ""}</h2>
       <div class="meta">${c.rows.length
         ? `價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　${c.soon && !c.inCount ? "尚未開賣" : `有貨 ${c.inCount}/${c.rows.length} 款式`}`
+        : c.ext ? (c.checking ? "讀取庫存中…" : "這家商店不讓網頁直接讀庫存，可開商品頁，或複製網址到桌面程式監測")
         : "還沒在商店目錄找到，上架後會自動顯示"}${c.pub && showSoon ? `　·　上架 ${new Date(c.pub).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" })}` : ""}${c.quick && !showSoon ? `<button class="linkbtn" data-unquick="${esc(c.handle)}">移除快選</button>` : ""}</div>
       <div class="variants">${c.rows.map(r => r.available
         ? `<button type="button" class="v in${pickIds.includes(String(r.id)) ? " sel" : ""}" data-handle="${esc(c.handle)}" data-id="${r.id}" aria-pressed="${pickIds.includes(String(r.id))}">${esc(r.label)}${pickIds.includes(String(r.id)) ? " ✓" : ""}</button>`
@@ -346,7 +384,7 @@ function render() {
       </div></div>
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
-        ${showSoon ? `<button type="button" class="btn star${c.quick ? " on" : ""}" data-quick="${esc(c.handle)}">${c.quick ? "已在快選" : "⭐ 加入快選"}</button>` : pickRows.length
+        ${c.ext && !c.rows.length ? `<button type="button" class="btn star" data-copy="${esc(url)}">複製網址給桌面程式</button>` : showSoon ? `<button type="button" class="btn star${c.quick ? " on" : ""}" data-quick="${esc(c.handle)}">${c.quick ? "已在快選" : "⭐ 加入快選"}</button>` : pickRows.length
           ? `<a class="btn buy" href="${cartHref}">${buyLabel}</a>`
           : `<span class="btn buy disabled" aria-disabled="true">${inRows.length ? "請點選尺寸" : c.rows.length ? (c.soon ? "尚未開賣" : "直接結帳") : "等待上架"}</span>`}
       </div>
@@ -361,6 +399,12 @@ function addQuick(h) {
 document.getElementById("list").addEventListener("click", e => {
   const add = e.target.closest("[data-quick]");
   if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
+  const cp = e.target.closest("[data-copy]");
+  if (cp) {
+    const done = () => toast("網址已複製。到桌面程式「設定 → 商店與商品」貼上即可監測，會自動檢查並建議設定。");
+    (navigator.clipboard?.writeText(cp.dataset.copy) || Promise.reject()).then(done, () => { prompt("複製這個網址：", cp.dataset.copy); });
+    return;
+  }
   const rm = e.target.closest("[data-unquick]");
   if (rm) { quick = quick.filter(h => h !== rm.dataset.unquick); saveQuick(); toast("已移除快選。"); load(); return; }
   const chip = e.target.closest("button.v.in");
@@ -379,11 +423,15 @@ function handleLink(text) {
   if (!/^https?:$/.test(u.protocol)) return false;
   const host = u.hostname.replace(/^www\./, "").toLowerCase();
   const m = u.pathname.match(/\/products\/([A-Za-z0-9_-]+)/);
+  if (!m) { toast("請貼「商品頁」網址（網址裡有 /products/），才能加入快選。", true); return true; }
   if (host !== STORE) {
-    toast(`網頁版目前只看得到 ${STORE}。${host} 請用桌面程式「設定 → 商店與商品」貼上，會自動檢查是不是 Shopify 並建議設定。`, true);
+    const key = extKey(host, m[1].toLowerCase());
+    if (!quick.includes(key)) { quick.unshift(key); saveQuick(); }
+    toast(`已加入快選（${host}），正在讀取庫存…`);
+    showSoonView(false);
+    load();
     return true;
   }
-  if (!m) { toast("這是商店首頁網址：請貼「商品頁」網址（網址裡有 /products/）。", true); return true; }
   const h = m[1].toLowerCase();
   const monitored = (lastData || []).some(c => c.handle === h && !c.quick);
   if (monitored) { toast("這個商品已經在監測清單裡了。"); query = h; return true; }
