@@ -1,0 +1,79 @@
+name: Web page watch request
+
+# The web page (docs/index.html) cannot read shops that block browser
+# requests. Its "交給 GitHub 監測" button opens an issue titled
+# "watch: shop.example.com" (or "unwatch: ..."); this workflow adds the shop
+# to config.json as a catalog-only store, runs one check so the page has data
+# right away, then answers and closes the issue. Only the repository owner's
+# issues are acted on.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: skylrk-monitor   # same group as the monitor: never two writers of state.json
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: >-
+      github.event.issue.user.login == github.repository_owner &&
+      (startsWith(github.event.issue.title, 'watch') || startsWith(github.event.issue.title, 'unwatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Apply request
+        id: req
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          set +e
+          python3 -m skylrk_monitor web-request "$TITLE" > msg.txt
+          echo "ok=$([ $? -eq 0 ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"
+          cat msg.txt
+
+      - name: First check
+        if: steps.req.outputs.ok == '1'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          python3 monitor.py || true
+          case "$TITLE" in
+            [Ww]atch*) python3 -m skylrk_monitor web-request --report "$TITLE" >> msg.txt ;;
+          esac
+          cat msg.txt
+
+      - name: Save
+        if: steps.req.outputs.ok == '1'
+        run: |
+          git add config.json state.json
+          if ! git diff --cached --quiet; then
+            git config user.name "restock-monitor"
+            git config user.email "restock-monitor@users.noreply.github.com"
+            git commit -m "Web watch request: ${{ github.event.issue.number }}"
+            git pull --rebase origin main && git push
+          fi
+
+      - name: Answer and close the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          [ -s msg.txt ] || echo "處理失敗，請看 Actions 紀錄。" > msg.txt
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" -F body=@msg.txt > /dev/null
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$NUMBER" -f state=closed > /dev/null

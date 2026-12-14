@@ -56,6 +56,9 @@ def main(argv=None):
     p_serve = sub.add_parser("serve", help="啟動本機網頁介面")
     p_serve.add_argument("--port", type=int, default=8765)
     sub.add_parser("gui", help="啟動桌面 GUI 程式（Shopify Monitor 視窗）")
+    p_web = sub.add_parser("web-request", help="（GitHub Actions 用）套用網頁送來的 watch:/unwatch: 請求")
+    p_web.add_argument("title")
+    p_web.add_argument("--report", action="store_true", help="只回報這家店第一次檢查的結果")
 
     args = parser.parse_args(argv)
     cmd = args.cmd or "check"
@@ -63,6 +66,19 @@ def main(argv=None):
 
     if cmd == "check":
         core.run_check(args.config, args.state)
+    elif cmd == "web-request":
+        try:
+            if args.report:
+                m = core.WEB_REQUEST_RE.match(args.title or "")
+                dom = core.normalize_domain(m.group(2)) if m else ""
+                print(core.web_watch_report(config, core.load_json(args.state, {}), dom))
+                return
+            _action, _dom, msg = core.web_watch_request(config, args.title)
+        except ValueError as e:
+            print(str(e))
+            sys.exit(1)
+        core.save_json(args.config, config)
+        print(msg)
     elif cmd == "watch":
         interval = max(5, args.interval)
         if interval != args.interval:

@@ -188,6 +188,30 @@ function checkoutUrl(items, host = STORE) {
   const qs = q.toString();
   return `https://${host}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
 }
+// Shops the GitHub monitor reads for the page (no browser block there): host -> data.
+const REPO = "playhere888-cat/skylrk-restock-monitor";
+let ghStores = new Map();
+const hostKey = h => String(h || "").toLowerCase().replace(/^www\./, "");
+const ghStore = host => ghStores.get(hostKey(host));
+const GHREQ_KEY = "mnbot.ghreq.v1";   // host -> time the watch request was sent
+let ghReq = (() => { try { return JSON.parse(localStorage.getItem(GHREQ_KEY) || "{}") || {}; } catch { return {}; } })();
+function watchUrl(host, un) {
+  const t = `${un ? "unwatch" : "watch"}: ${hostKey(host)}`;
+  const body = un ? "停止 GitHub 監測這家店。直接按「Create」送出即可。"
+    : "網頁版讀不到這家店，請 GitHub 監測機器人代讀商品清單（不發上新通知）。\n直接按「Create」送出，約 1～2 分鐘後機器人會回覆結果並關閉這則。";
+  return `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(t)}&body=${encodeURIComponent(body)}`;
+}
+const fixImgW = (img, w) => {
+  img = img || "";
+  if (img.startsWith("//")) img = "https:" + img;
+  if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=" + w;
+  return img;
+};
+// Compact catalog entries from state.json ({h,t,img,pub,v,soon}) -> grid items.
+const catToItems = arr => (arr || []).map(p => ({ handle: p.h, title: p.t, img: fixImgW(p.img, 420), imgs: p.img ? [fixImgW(p.img, 420)] : [], pub: p.pub,
+  price: Math.min(...(p.v || []).map(v => v[3]).filter(x => x > 0), Infinity), inCount: (p.v || []).filter(v => v[2]).length,
+  total: (p.v || []).length, soon: !!p.soon,
+  vars: (p.v || []).map(([id, t, av]) => ({ id: String(id), title: t && t !== "Default Title" ? t : "單一款式", available: !!av })) }));
 let catalogHandles = new Set();
 let catalogItems = [];
 let browse = null;   // { host, label, items, error } while browsing a pasted shop / collection link
@@ -213,7 +237,10 @@ async function fetchExternal(key) {
       rows: (j.variants || []).map(v => ({ label: v.title && v.title !== "Default Title" ? v.title : "單一款式",
                                            id: String(v.id), price: v.price, available: !!v.available })) };
   } catch {
-    extCache[key] = { at: Date.now(), ok: false };
+    const p = ghStore(host)?.cat.get(handle);
+    extCache[key] = p ? { at: Date.now(), ok: true, gh: true, title: p.t || handle, img: fixImgW(p.img, 168),
+      rows: (p.v || []).map(([id, t, av, price]) => ({ label: t && t !== "Default Title" ? t : "單一款式", id: String(id), price, available: !!av })) }
+      : { at: Date.now(), ok: false, gh: !!ghStore(host) };
   }
 }
 async function refreshExternal() {
@@ -286,6 +313,15 @@ async function load() {
   const list = document.getElementById("list");
   try {
     let [config, state] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json")]);
+    const gh = new Map();
+    for (const st of (Array.isArray(config.stores) ? config.stores : [])) {
+      if (hostKey(st.domain) === hostKey(STORE)) continue;
+      const bk = (state._stores || {})[st.id] || {};
+      const items = catToItems(bk._catalog);
+      gh.set(hostKey(st.domain), { domain: st.domain, items, cat: new Map((bk._catalog || []).map(p => [p.h, p])),
+        checked: bk._last_check ? new Date(bk._last_check * 1000) : null, error: (bk._health || {}).last_error || "", web: st.alert_new === false });
+    }
+    ghStores = gh;
     // Restock Radar v2 = multi-store files; this page shows the SKYLRK store
     // (or the first store). v1 single-store files still work unchanged.
     if (Array.isArray(config.stores)) {
@@ -336,7 +372,7 @@ async function load() {
       const [host, handle] = key.split("/");
       const x = extCache[key] || {};
       const rows = (x.rows || []).slice().sort(variantSort);
-      cards.push({ handle: key, host, ext: true, extOk: x.ok, checking: !x.at, title: x.title || handle.replace(/-/g, " ").toUpperCase(),
+      cards.push({ handle: key, host, ext: true, extOk: x.ok, gh: !!x.gh, checking: !x.at, title: x.title || handle.replace(/-/g, " ").toUpperCase(),
         rows, inCount: rows.filter(r => r.available).length, quick: true, img: x.img || "", currency: "", qty: 1,
         tprio: [], sprio: [], search: (host + " " + handle).toLowerCase() });
     }
@@ -347,10 +383,7 @@ async function load() {
                soon: true, quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
     });
     catalogHandles = new Set(cat.keys());
-    catalogItems = [...cat.values()].map(p => ({ handle: p.h, title: p.t, img: fixImg(p.img).replace("width=168", "width=420"), pub: p.pub,
-      price: Math.min(...(p.v || []).map(v => v[3]).filter(x => x > 0), Infinity), inCount: (p.v || []).filter(v => v[2]).length,
-      total: (p.v || []).length, soon: !!p.soon,
-      vars: (p.v || []).map(([id, t, av]) => ({ id: String(id), title: t && t !== "Default Title" ? t : "單一款式", available: !!av })) }));
+    catalogItems = catToItems([...cat.values()]);
     staleWarn = false;
     const latestDate = latest ? new Date(latest) : new Date();
     document.getElementById("updated").textContent = latestDate.toLocaleString("zh-TW", { hour12: false });
@@ -392,25 +425,48 @@ function tileBuy(host, it) {
   return `<div class="buyrow">${sel}<a class="btn buy" href="${esc(href(pick.id))}">直接結帳</a></div>`;
 }
 
+function extBlockedNote(host) {
+  const g = ghStore(host), sent = ghReq[hostKey(host)];
+  if (g && g.error) return "這家店連 GitHub 也擋，請開商品頁或複製網址到桌面程式監測";
+  if (g) return g.items.length ? "GitHub 監測的商品清單裡還沒有這件" : "已交給 GitHub 監測，等第一次讀取（重新整理看看）";
+  if (sent && Date.now() - sent < 30 * 60000) return "已送出 GitHub 監測請求，1～2 分鐘後重新整理";
+  return `這家商店不讓網頁直接讀庫存。<a data-ghwatch="${esc(hostKey(host))}" href="${esc(watchUrl(host))}" target="_blank" rel="noopener">交給 GitHub 監測</a>，或複製網址到桌面程式`;
+}
+
 function renderBrowse(list, terms) {
   const b = browse;
   const head = `<div class="browse-head"><b>${esc(b.host)}・${esc(b.label)}${b.items ? `（${b.items.length}）` : ""}</b>
     <button class="chip" id="closeBrowse">✕ 返回</button></div>`;
   if (!b.items && !b.error) { list.innerHTML = head + `<p class="note">讀取商品清單中…</p>`; return; }
   if (b.error) {
-    list.innerHTML = head + `<section class="card"><h2>這家商店不讓網頁直接讀商品清單</h2>
-      <div class="meta">可以在商店裡點進想要的商品，再把「商品頁」網址貼到上面的搜尋框加入快選；
-      或把這個網址交給桌面程式，它會監測整間店的上新。</div>
-      <div class="actions"><a class="btn" href="${esc(b.url)}">打開商店頁</a>
-      <button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button></div></section>`;
+    const g = b.gh, sent = ghReq[hostKey(b.host)];
+    let h2, meta, act;
+    if (g && g.error) {
+      h2 = "GitHub 的伺服器也被這家店擋住了";
+      meta = `這家店有防機器人保護（${esc(g.error.slice(0, 80))}），網頁版讀不到，請用桌面程式監測。`;
+      act = `<button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>
+        ${g.web ? `<a class="btn" href="${esc(watchUrl(b.host, true))}" target="_blank" rel="noopener">停止 GitHub 監測</a>` : ""}`;
+    } else if (g || (sent && Date.now() - sent < 30 * 60000)) {
+      h2 = "已交給 GitHub 監測，等第一次讀取";
+      meta = "GitHub 機器人讀完商品清單（通常 1～2 分鐘）就會出現在這裡，之後跟著監測一起更新。請稍後按「重新整理」。";
+      act = `<a class="btn" href="${esc(b.url)}">打開商店頁</a>`;
+    } else {
+      h2 = "這家商店不讓網頁直接讀商品清單";
+      meta = `可以交給 GitHub 監測機器人代讀：按下面按鈕會打開 GitHub 的新增頁，直接按「Create」送出，
+        1～2 分鐘後這家店的商品、庫存和即將發售就會出現在網頁版（之後跟著監測更新，約 1～2 小時一次）。`;
+      act = `<a class="btn buy" data-ghwatch="${esc(hostKey(b.host))}" href="${esc(watchUrl(b.host))}" target="_blank" rel="noopener">交給 GitHub 監測</a>
+        <button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>`;
+    }
+    list.innerHTML = head + `<section class="card"><h2>${h2}</h2><div class="meta">${meta}</div><div class="actions">${act}</div></section>`;
     return;
   }
   const sorts = [["default", "預設"], ["instock", "有貨優先"], ["new", "最新"], ["low", "價格低→高"], ["high", "價格高→低"]];
   const items = b.items.filter(it => !terms.length || terms.some(q => it.title.toLowerCase().includes(q)));
+  const ghNote = b.gh ? `<p class="note">這家店擋網頁直接讀取，以下是 GitHub 監測讀到的整間店商品${b.gh.checked ? `（${b.gh.checked.toLocaleString("zh-TW", { hour12: false })} 更新）` : ""}，結帳前以商店頁為準。</p>` : "";
   const by = { instock: (x, y) => (y.inCount > 0) - (x.inCount > 0), new: (x, y) => String(y.pub || "").localeCompare(String(x.pub || "")),
                low: (x, y) => x.price - y.price, high: (x, y) => (isFinite(y.price) ? y.price : -1) - (isFinite(x.price) ? x.price : -1) }[b.sort];
   if (by) items.sort(by);
-  list.innerHTML = head + `<div class="sortbar">${sorts.map(([k, t]) => `<button type="button" data-sort="${k}" class="${(b.sort || "default") === k ? "on" : ""}">${t}</button>`).join("")}</div>` +
+  list.innerHTML = head + ghNote + `<div class="sortbar">${sorts.map(([k, t]) => `<button type="button" data-sort="${k}" class="${(b.sort || "default") === k ? "on" : ""}">${t}</button>`).join("")}</div>` +
     (items.length ? `<div class="grid">` + items.map(it => {
       const key = b.host === STORE ? it.handle : extKey(b.host, it.handle);
       const on = quick.includes(key) || (b.host === STORE && (lastData || []).some(c => c.handle === it.handle && !c.quick));
@@ -469,7 +525,7 @@ function render() {
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}${c.soon ? `<span class="badge soon">即將發售</span>` : ""}${c.quick && !showSoon ? `<span class="badge quick">⭐ 快選</span>` : ""}${c.ext ? `<span class="badge host">${esc(host)}</span>` : ""}</h2>
       <div class="meta">${c.rows.length
         ? `價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　${c.soon && !c.inCount ? "尚未開賣" : `有貨 ${c.inCount}/${c.rows.length} 款式`}`
-        : c.ext ? (c.checking ? "讀取庫存中…" : "這家商店不讓網頁直接讀庫存，可開商品頁，或複製網址到桌面程式監測")
+        : c.ext ? (c.checking ? "讀取庫存中…" : extBlockedNote(host))
         : "還沒在商店目錄找到，上架後會自動顯示"}${c.pub && showSoon ? `　·　上架 ${new Date(c.pub).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" })}` : ""}${c.quick && !showSoon ? `<button class="linkbtn" data-unquick="${esc(c.handle)}">移除快選</button>` : ""}</div>
       <div class="variants">${c.rows.map(r => r.available
         ? `<button type="button" class="v in${pickIds.includes(String(r.id)) ? " sel" : ""}" data-handle="${esc(c.handle)}" data-id="${r.id}" aria-pressed="${pickIds.includes(String(r.id))}">${esc(r.label)}${pickIds.includes(String(r.id)) ? " ✓" : ""}</button>`
@@ -506,6 +562,8 @@ document.getElementById("list").addEventListener("click", e => {
   if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
   const sb = e.target.closest("[data-sort]");
   if (sb && browse) { browse.sort = sb.dataset.sort; render(); return; }
+  const gw = e.target.closest("[data-ghwatch]");
+  if (gw) { ghReq[gw.dataset.ghwatch] = Date.now(); try { localStorage.setItem(GHREQ_KEY, JSON.stringify(ghReq)); } catch {} setTimeout(render, 300); return; }
   const ak = e.target.closest("[data-addkey]");
   if (ak) {
     const key = ak.dataset.addkey;
@@ -643,7 +701,10 @@ async function trackSites(force) {
     try {
       const items = itemsFromProducts(await fetchSiteProducts(rec.host, rec.col), rec);
       siteSoon[rec.id] = items.filter(it => it.soon).map(it => ({ ...it, host: rec.host }));
-    } catch { /* this shop does not allow it; keep the record */ }
+    } catch {  // this shop blocks the browser: use what the GitHub monitor read, if anything
+      const g = ghStore(rec.host);
+      if (g) siteSoon[rec.id] = g.items.filter(it => it.soon).map(it => ({ ...it, host: rec.host }));
+    }
   }));
   saveSites();
   renderSites();
@@ -652,7 +713,8 @@ async function trackSites(force) {
 function extSoonCards() {
   const seenKeys = new Set();
   const out = [];
-  for (const list of Object.values(siteSoon)) for (const it of list) {
+  const ghSoon = [...ghStores.values()].map(g => g.items.filter(it => it.soon).map(it => ({ ...it, host: g.domain })));
+  for (const list of [...Object.values(siteSoon), ...ghSoon]) for (const it of list) {
     const key = it.host === STORE ? it.handle : extKey(it.host, it.handle);
     if (seenKeys.has(key) || (it.host === STORE && lastSoon.some(c => c.handle === it.handle))) continue;
     seenKeys.add(key);
@@ -683,7 +745,9 @@ async function openBrowse(host, u) {
     siteSoon[rec.id] = mine.items.filter(it => it.soon).map(it => ({ ...it, host }));
     saveSites(); renderSites();
   } catch {
-    mine.error = true;
+    const g = ghStore(host);
+    if (g && g.items.length) { mine.items = g.items; mine.gh = g; siteSoon[rec.id] = g.items.filter(it => it.soon).map(it => ({ ...it, host })); renderSites(); }
+    else { mine.error = true; mine.gh = g || null; }
   }
   if (browse === mine) render();
 }

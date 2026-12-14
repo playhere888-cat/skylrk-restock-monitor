@@ -699,6 +699,63 @@ class CatalogSnapshotTests(unittest.TestCase):
         self.assertEqual([e["h"] for e in state["_catalog"]], ["a"])
 
 
+class WebWatchTests(unittest.TestCase):
+    def _cfg(self):
+        return core.migrate_config({"version": 2, "stores": [{"id": "skylrk", "domain": "skylrk.com", "targets": []}]})
+
+    def test_watch_adds_catalog_only_store(self):
+        cfg = self._cfg()
+        action, dom, _ = core.web_watch_request(cfg, "watch: https://shop.Supreme.com/collections/all")
+        self.assertEqual((action, dom), ("watch", "shop.supreme.com"))
+        st = core.get_store(cfg, dom)
+        self.assertIs(st["alert_new"], False)
+        self.assertEqual(st["price_alerts"], "off")
+        # survives a config reload, and a normal store gets no alert_new key
+        again = core.migrate_config(json.loads(json.dumps(cfg)))
+        self.assertIs(core.get_store(again, dom)["alert_new"], False)
+        self.assertNotIn("alert_new", core.get_store(again, "skylrk.com"))
+        self.assertIn("已經", core.web_watch_request(cfg, "watch：shop.supreme.com")[2])
+
+    def test_unwatch_only_removes_web_added_store(self):
+        cfg = self._cfg()
+        core.web_watch_request(cfg, "watch: kith.com")
+        core.web_watch_request(cfg, "UNWATCH: kith.com")
+        self.assertIsNone(core.get_store(cfg, "kith.com"))
+        with self.assertRaises(ValueError):
+            core.web_watch_request(cfg, "unwatch: skylrk.com")
+        for bad in ("hello", "watch: ", "watch: not a domain", "watch: a.com; rm -rf /"):
+            with self.assertRaises(ValueError):
+                core.web_watch_request(cfg, bad)
+
+    def test_catalog_only_store_sends_no_new_product_alerts(self):
+        orig = (core.fetch_catalog, core.fetch_product_json, core._queue_alert)
+        sent = []
+        cat = [{"handle": "a", "title": "A", "variants": []}]
+        core.fetch_catalog = lambda store, **k: cat
+        core.fetch_product_json = lambda *a, **k: {"title": "B", "variants": []}
+        core._queue_alert = lambda *a, **k: sent.append(a)
+        try:
+            cfg = {"store": "s.com", "targets": [], "alert_new": False}
+            state = core.check_once(cfg, {}, "", log=lambda *a: None)
+            cat = cat + [{"handle": "b", "title": "B", "variants": []}]
+            state = core.check_once(cfg, state, "", log=lambda *a: None)
+        finally:
+            core.fetch_catalog, core.fetch_product_json, core._queue_alert = orig
+        self.assertEqual(sent, [])
+        self.assertEqual(state.get("_auto_handles"), [])
+        self.assertEqual([e["h"] for e in state["_catalog"]], ["a", "b"])
+        self.assertTrue(state["_catalog"][1].get("soon"), "new, never in stock -> upcoming")
+
+    def test_report(self):
+        cfg = self._cfg()
+        core.web_watch_request(cfg, "watch: kith.com")
+        sid = core.get_store(cfg, "kith.com")["id"]
+        blocked = {"_stores": {sid: {"_health": {"last_error": "catalog: HTTP Error 403"}}}}
+        self.assertIn("擋住", core.web_watch_report(cfg, blocked, "kith.com"))
+        ok = {"_stores": {sid: {"_catalog": [{"h": "a"}, {"h": "b", "soon": True}]}}}
+        self.assertIn("2 件商品", core.web_watch_report(cfg, ok, "kith.com"))
+
+
 class EncodingTests(unittest.TestCase):
     def test_utf8_roundtrip_and_legacy_locale_file(self):
         with tempfile.TemporaryDirectory() as d:

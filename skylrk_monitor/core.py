@@ -224,6 +224,12 @@ def _clean_store(st, existing_ids):
         st["interval"] = 0
     if not st["interval"]:
         st.pop("interval", None)
+    # alert_new: false = a shop the web page asked GitHub to read (catalog only):
+    # no 上新 Discord/Telegram alerts and no auto restock targets.
+    if st.get("alert_new", True) is False:
+        st["alert_new"] = False
+    else:
+        st.pop("alert_new", None)
     return st
 
 
@@ -297,7 +303,7 @@ def store_view(store):
     return {"store": store["domain"], "currency": store.get("currency", ""), "targets": store["targets"],
             "price_alerts": store.get("price_alerts", "drop"), "watch_new": store.get("watch_new", True),
             "keywords": store.get("keywords", []), "exclude_keywords": store.get("exclude_keywords", []),
-            "size_priority": store.get("size_priority", [])}
+            "size_priority": store.get("size_priority", []), "alert_new": store.get("alert_new", True)}
 
 
 def parse_handle(text):
@@ -1063,10 +1069,14 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             log(f"  -> catalog baseline recorded ({len(handles)} products)")
         else:
             auto = state.setdefault("_auto_handles", [])
+            alert_new = config.get("alert_new", True) is not False
             for product in catalog:
                 h = product.get("handle")
                 if h and h not in known:
                     known.append(h)
+                    if not alert_new:
+                        log(f"  -> 上新（僅記錄給網頁）: {product.get('title')} ({h})")
+                        continue
                     if not keyword_match(product, keywords, exclude):
                         log(f"  -> 上新（不符關鍵字，略過）: {product.get('title')} ({h})")
                         continue
@@ -1548,3 +1558,48 @@ def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print, e
     state = check_all(config, state, webhook_url, log=log, telegram=telegram_from_env(), event_log=event_log)
     save_json(state_path, state)
     return state
+
+
+WEB_REQUEST_RE = re.compile(r"^\s*(watch|unwatch)\s*[:：]\s*(\S+)\s*$", re.I)
+
+
+def web_watch_request(config, title):
+    """Apply a request the web page sends as a GitHub issue title:
+    'watch: shop.example.com' adds the shop as a catalog-only store
+    (the monitor reads it server-side, so the page can show shops that
+    block browser reads); 'unwatch: shop.example.com' removes a store the
+    web page added. Returns (action, domain, message); raises ValueError."""
+    m = WEB_REQUEST_RE.match(title or "")
+    if not m:
+        raise ValueError("看不懂的請求，標題要是 watch: 網域 或 unwatch: 網域")
+    action, dom = m.group(1).lower(), normalize_domain(m.group(2))
+    if action == "watch":
+        st, created = add_store(config, dom)
+        if not created:
+            return action, st["domain"], f"{st['domain']} 已經在 GitHub 監測清單裡了。"
+        st["alert_new"] = False
+        st["price_alerts"] = "off"
+        return action, st["domain"], f"已交給 GitHub 監測：{st['domain']}（只讀商品清單給網頁，不另外發上新通知）。"
+    st = get_store(config, dom)
+    if not st:
+        return action, dom, f"{dom} 不在監測清單裡。"
+    if st.get("alert_new", True) is not False:
+        raise ValueError(f"{st['domain']} 是你自己設定的監測商店，請用桌面程式或 config.json 移除。")
+    remove_store(config, st["id"])
+    return action, st["domain"], f"已停止 GitHub 監測：{st['domain']}。"
+
+
+def web_watch_report(config, state, domain):
+    """One-line result of the first check of a store the web page added."""
+    st = get_store(config, domain)
+    if not st:
+        return f"{domain} 不在監測清單裡。"
+    bucket = (state.get("_stores") or {}).get(st["id"]) or {}
+    n = len(bucket.get("_catalog") or [])
+    if n:
+        soon = sum(1 for p in bucket["_catalog"] if p.get("soon"))
+        return f"GitHub 讀得到 {st['domain']}：{n} 件商品" + (f"，其中 {soon} 件即將發售" if soon else "") + "。網頁重新整理就會看到。"
+    err = ((bucket.get("_health") or {}).get("last_error") or "").strip()
+    if err:
+        return f"GitHub 的伺服器也被 {st['domain']} 擋住了（{err[:120]}），這家店只能用桌面程式監測。"
+    return f"{st['domain']} 沒有讀到商品，可能不是 Shopify 商店。"
