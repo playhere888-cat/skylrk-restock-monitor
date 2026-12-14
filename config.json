@@ -106,7 +106,20 @@
       ],
       "watch_new": true,
       "keywords": [],
-      "exclude_keywords": []
+      "exclude_keywords": [],
+      "size_priority": []
+    },
+    {
+      "id": "shop-supreme",
+      "domain": "shop.supreme.com",
+      "currency": "",
+      "watch_new": true,
+      "keywords": [],
+      "exclude_keywords": [],
+      "price_alerts": "off",
+      "targets": [],
+      "size_priority": [],
+      "alert_new": false
     }
   ]
 }
