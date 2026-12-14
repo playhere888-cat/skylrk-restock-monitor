@@ -592,6 +592,72 @@ class CheckoutHelperTests(unittest.TestCase):
         self.assertEqual(core.fmt_countdown(90061), "1 天 1 小時")
 
 
+
+class StoreProbeTests(unittest.TestCase):
+    @staticmethod
+    def _http(code):
+        import urllib.error
+        return urllib.error.HTTPError("u", code, "x", {}, None)
+
+    def test_probe_shopify_store(self):
+        prods = [{"handle": f"p{i}", "options": [{"name": "Color"}, {"name": "Size"}],
+                  "variants": [{"option1": "Black", "option2": s} for s in ("S", "M", "L")]} for i in range(3)]
+        def fetch(url):
+            if "products.json" in url:
+                return {"products": prods}
+            return {"currency": "jpy"}
+        ticks = iter([0.0, 0.4])
+        rep = core.probe_store("a.com", fetch=fetch, clock=lambda: next(ticks))
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["currency"], "JPY")
+        self.assertEqual(rep["suggest"], {"currency": "JPY"})
+        self.assertEqual(rep["sizes"], ["S", "M", "L"])
+        self.assertEqual(rep["latency"], 0.4)
+
+    def test_probe_problems_and_big_slow_store(self):
+        for code, word in ((404, "不是 Shopify"), (403, "擋住")):
+            def fetch(url, c=code):
+                raise self._http(c)
+            rep = core.probe_store("a.com", fetch=fetch)
+            self.assertFalse(rep["ok"])
+            self.assertIn(word, rep["problem"])
+        rep = core.probe_store("a.com", fetch=lambda u: (_ for _ in ()).throw(self._http(429)))
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["suggest"]["interval"], 120)
+        self.assertFalse(core.probe_store("a.com", fetch=lambda u: "<html>")["ok"], "non-JSON shop")
+        big = {"products": [{"handle": str(i), "variants": []} for i in range(250)]}
+        ticks = iter([0.0, 5.0])
+        rep = core.probe_store("a.com", fetch=lambda u: big if "products" in u else {}, clock=lambda: next(ticks))
+        self.assertEqual(rep["suggest"], {"watch_new": False, "interval": 60})
+
+    def test_product_sizes(self):
+        self.assertEqual(core.product_sizes({"options": ["Size"], "variants": [
+            {"option1": "XS"}, {"option1": "S"}, {"option1": "XS"}]}), ["XS", "S"])
+        self.assertEqual(core.product_sizes({"options": [{"name": "Color"}], "variants": [
+            {"option1": "Red"}, {"option1": "Blue"}]}), ["Red", "Blue"], "only option -> use it")
+        self.assertEqual(core.product_sizes({"options": ["Title"], "variants": [
+            {"option1": "Default Title"}]}), [], "one-size product")
+        self.assertEqual(core.product_sizes({"options": [{"name": "Color"}, {"name": "Fit"}], "variants": [
+            {"option1": "Red", "option2": "A"}, {"option1": "Blue", "option2": "B"}]}), [], "ambiguous -> none")
+
+    def test_store_interval_skips_rounds(self):
+        calls = []
+        orig = core.check_once
+        core.check_once = lambda cfg, bucket, *a, **k: calls.append(cfg["store"]) or bucket
+        try:
+            cfg = core.migrate_config({"stores": [{"domain": "a.com", "interval": 120}, {"domain": "b.com"}]})
+            self.assertEqual(cfg["stores"][0]["interval"], 120)
+            self.assertNotIn("interval", cfg["stores"][1])
+            state = core.check_all(cfg, {}, "", log=lambda *a: None)
+            state = core.check_all(cfg, state, "", log=lambda *a: None)
+            self.assertEqual(calls, ["a.com", "b.com", "b.com"], "a.com waits for its own interval")
+            core.check_all(cfg, state, "", log=lambda *a: None, honor_intervals=False)
+            self.assertEqual(calls[-2:], ["a.com", "b.com"], "drop window checks every store")
+        finally:
+            core.check_once = orig
+        self.assertEqual(core.migrate_config({"stores": [{"domain": "a.com", "interval": 5}]})["stores"][0]["interval"], 30)
+
+
 class EncodingTests(unittest.TestCase):
     def test_utf8_roundtrip_and_legacy_locale_file(self):
         with tempfile.TemporaryDirectory() as d:

@@ -157,6 +157,7 @@ def sanitize_quantity(value):
 #      "keywords": [], "exclude_keywords": [],  # 上新 filter (empty = all)
 #      "price_alerts": "drop",            # drop | any | off
 #      "size_priority": ["M", "L"],       # default checkout size order for this store
+#      "interval": 60,                    # optional: check this store at most every N s
 #      "targets": [{"handle": "...", "label": "...", "variants": [], "quantity": 1,
 #                   "size_priority": ["M", "L", "S"]}]}   # optional, overrides the store's
 #   ]
@@ -216,6 +217,13 @@ def _clean_store(st, existing_ids):
         if "size_priority" in t:
             t["size_priority"] = parse_size_list(t.get("size_priority"))
     st["size_priority"] = parse_size_list(st.get("size_priority"))
+    try:  # optional per-store check interval (seconds); 0/absent = every round
+        iv = int(st.get("interval") or 0)
+        st["interval"] = max(30, min(3600, iv)) if iv > 0 else 0
+    except (TypeError, ValueError):
+        st["interval"] = 0
+    if not st["interval"]:
+        st.pop("interval", None)
     return st
 
 
@@ -1154,6 +1162,90 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     return state
 
 
+# ---------- store probe (自動檢查商店並建議設定) ----------
+
+SIZE_OPTION_NAMES = ("size", "sizes", "尺寸", "尺碼", "サイズ", "taille", "größe", "talla", "taglia")
+
+
+def product_sizes(product):
+    """Distinct values of the product's size option, in store order. Falls back
+    to the only option when there is exactly one with several values. Empty
+    for one-size products."""
+    variants = product.get("variants") or []
+    names = []
+    for i, o in enumerate(product.get("options") or []):
+        names.append(str(o.get("name") if isinstance(o, dict) else o or f"option{i + 1}"))
+    idx = next((i for i, n in enumerate(names) if n.strip().lower() in SIZE_OPTION_NAMES), None)
+    if idx is None:
+        multi = [i for i in range(len(names) or 1)
+                 if len({v.get(f"option{i + 1}") for v in variants if v.get(f"option{i + 1}")}) > 1]
+        idx = multi[0] if len(multi) == 1 else None
+    if idx is None:
+        return []
+    out = []
+    for v in variants:
+        val = v.get(f"option{idx + 1}")
+        if val and val not in out and val != "Default Title":
+            out.append(val)
+    return out if len(out) > 1 else []
+
+
+def probe_store(domain, fetch=None, clock=time.monotonic):
+    """Check a shop once and suggest settings. Returns
+    {"domain", "ok", "problem", "notes": [...], "currency", "products",
+     "latency", "suggest": {field: value}}. Never raises."""
+    fetch = fetch or (lambda url: _fetch_json(url, retries=1))
+    rep = {"domain": domain, "ok": False, "problem": "", "notes": [], "currency": "",
+           "products": 0, "latency": None, "suggest": {}}
+    t0 = clock()
+    try:
+        data = fetch(f"https://{domain}/products.json?limit=250")
+    except Exception as e:  # noqa: BLE001
+        code = getattr(e, "code", None)
+        if code == 404:
+            rep["problem"] = "這看起來不是 Shopify 商店（找不到商品清單），無法監測。"
+        elif code in (401, 403, 430):
+            rep["problem"] = f"商店擋住了自動查詢（{code}），這家店可能監測不了。"
+        elif code == 429:
+            rep["ok"] = True
+            rep["notes"].append("商店現在回應「太頻繁」（429），建議放慢這家店的檢查。")
+            rep["suggest"]["interval"] = 120
+        else:
+            rep["problem"] = f"連不到這家商店：{e}"
+        return rep
+    rep["latency"] = round(clock() - t0, 2)
+    products = data.get("products") if isinstance(data, dict) else None
+    if not isinstance(products, list):
+        rep["problem"] = "這看起來不是 Shopify 商店（商品清單格式不對），無法監測。"
+        return rep
+    rep["ok"] = True
+    rep["products"] = len(products)
+    try:
+        cart = fetch(f"https://{domain}/cart.js")
+        cur = str(cart.get("currency") or "").upper() if isinstance(cart, dict) else ""
+        if re.fullmatch(r"[A-Z]{3}", cur):
+            rep["currency"] = cur
+            rep["suggest"]["currency"] = cur
+    except Exception:  # noqa: BLE001 - currency is optional
+        pass
+    if rep["products"] >= 250:
+        rep["notes"].append("商品很多（250 件以上），上新通知可能會很多：建議填上新關鍵字，或關閉整店上新監測。")
+        rep["suggest"]["watch_new"] = False
+    elif rep["products"] == 0:
+        rep["notes"].append("商店的公開商品清單是空的，上新監測可能抓不到東西（單一商品補貨監測仍可用）。")
+    if rep["latency"] is not None and rep["latency"] > 3:
+        rep["notes"].append(f"商店回應較慢（{rep['latency']} 秒），建議這家店每 60 秒檢查一次。")
+        rep["suggest"].setdefault("interval", 60)
+    sizes = []
+    for p in products[:30]:
+        for v in product_sizes(p):
+            if v not in sizes:
+                sizes.append(v)
+    if sizes:
+        rep["sizes"] = sizes[:12]
+    return rep
+
+
 # ---------- checkout helpers (尺寸優先・結帳預填・發售倒數) ----------
 
 SIZE_ALIASES = {
@@ -1324,11 +1416,13 @@ def _cooldown_seconds(streak):
     return min(600, 60 * (2 ** max(0, streak - 1)))
 
 
-def check_all(config, state, webhook_url, log=print, telegram=None, event_log=None):
+def check_all(config, state, webhook_url, log=print, telegram=None, event_log=None, honor_intervals=True):
     """One round over every store. Each store keeps its own state bucket
     (variants, catalog baseline, pending alerts, 429 health), so stores
     never collide on handles and one store being rate limited only pauses
-    that store."""
+    that store. A store with its own `interval` is skipped until that many
+    seconds have passed since its last check (unless honor_intervals is
+    False, e.g. during a drop window)."""
     state = migrate_state(state, config)
     buckets = state["_stores"]
     now_ts = time.time()
@@ -1340,6 +1434,11 @@ def check_all(config, state, webhook_url, log=print, telegram=None, event_log=No
             log(f"[{st['domain']}] 限流冷卻中，{int(until - now_ts)} 秒後再檢查")
             _flush_pending(bucket, webhook_url, log, telegram)  # alerts still go out
             continue
+        last = bucket.get("_last_check")
+        if (honor_intervals and st.get("interval") and isinstance(last, (int, float))
+                and now_ts - last < st["interval"] - 1):
+            continue
+        bucket["_last_check"] = round(now_ts, 1)
         try:
             check_once(store_view(st), bucket, webhook_url, log=log, telegram=telegram, event_log=event_log)
         except Exception as e:  # noqa: BLE001 - one broken store must not stop the others

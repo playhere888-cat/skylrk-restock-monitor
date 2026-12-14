@@ -15,6 +15,7 @@
 - **限流保護**：某家店回 429 時只暫停那家店幾分鐘（60 秒起、最多 10 分鐘），其他商店照常監測。
 - **補貨紀錄**：本機 `events.log`，桌面版「紀錄」或 `history` 指令回顧。
 - **預設清單**：一鍵加入整理好的熱門商店／商品（`presets.json`，可遠端更新，不用發新版）。
+- **自動檢查新商店（桌面版）**：貼上新商店網址後自動確認是不是 Shopify、有沒有擋查詢、幣別、商品數與回應速度，跳出「建議設定」一鍵套用；商品尺寸直接點按鈕排順序；每家店可設自己的檢查間隔。
 - **搶購輔助（桌面版）**：程式只幫你把結帳頁準備好，付款一律你自己按。
   - **尺寸優先順序**：每件商品（或整家店）設 `M, L, S`，補貨時挑第一個有貨的尺寸開結帳頁；都沒貨就只通知。
   - **收件資料預填**：Email、姓名、地址、電話帶進結帳頁（只存本機，不存卡號）。
@@ -75,7 +76,7 @@ python3 -m skylrk_monitor telegram-chat-id --token <token>
     {
       "id": "skylrk", "domain": "skylrk.com", "currency": "USD",
       "watch_new": true, "keywords": [], "exclude_keywords": [], "price_alerts": "drop",
-      "size_priority": ["M", "L"],
+      "size_priority": ["M", "L"], "interval": 60,
       "targets": [{ "handle": "domo", "label": "DOMO (S)", "variants": [], "quantity": 1,
                     "size_priority": ["L", "M", "S"] }]
     }

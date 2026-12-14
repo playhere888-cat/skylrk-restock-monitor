@@ -486,11 +486,13 @@ class MonitorApp:
             lines = []
             backoff = 1
             started = time.time()
+            in_drop, _ = core.drop_window(datetime.now(), self.settings.get("drop"))
             try:
                 config = core.load_config(self.config_path)
                 state = core.load_json(self.state_path, {})
                 state = core.check_all(config, state, self.webhook(), log=self._on_worker_log(lines),
-                                       telegram=self.telegram(), event_log=core.DEFAULT_EVENT_LOG)
+                                       telegram=self.telegram(), event_log=core.DEFAULT_EVENT_LOG,
+                                       honor_intervals=not in_drop)
                 core.save_json(self.state_path, state)
                 backoff = core.backoff_factor(state)
                 self.events.put(("health", dict(state.get("_health") or {}, backoff=backoff)))
@@ -580,6 +582,8 @@ class MonitorApp:
                     self.add_card(f"{'降價' if drop else '漲價'}　{store}",
                                   f"{title}\n{change}\n點此開啟商品頁",
                                   f"https://{store}/products/{handle}?variant={vid}", kind="price")
+                elif kind == "call":
+                    payload()  # UI work handed over from a worker thread
                 elif kind == "dry":
                     title, body, url = payload
                     self.add_card(title, body, kind="checkout" if url else "warn",
@@ -782,10 +786,10 @@ class MonitorApp:
         lists.rowconfigure(1, weight=1)
         lbl(lists, "商店").grid(row=0, column=0, sticky="w")
         lbl(lists, "這家店的監測商品").grid(row=0, column=1, sticky="w", padx=(8, 0))
-        store_box = tk.Listbox(lists, exportselection=False, bg="white", highlightthickness=1,
+        store_box = tk.Listbox(lists, exportselection=False, bg="white", highlightthickness=1, height=7,
                                highlightbackground=LINE)
         store_box.grid(row=1, column=0, sticky="nsew")
-        prod_box = tk.Listbox(lists, exportselection=False, bg="white", highlightthickness=1,
+        prod_box = tk.Listbox(lists, exportselection=False, bg="white", highlightthickness=1, height=7,
                               highlightbackground=LINE)
         prod_box.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
 
@@ -806,6 +810,9 @@ class MonitorApp:
         store_size_var = tk.StringVar()
         lbl(opts, "這家店的預設尺寸優先（例：M, L, S）").grid(row=3, column=0, sticky="w", pady=(4, 0))
         tk.Entry(opts, textvariable=store_size_var, width=30).grid(row=3, column=1, sticky="we", padx=8, pady=(4, 0))
+        store_iv_var = tk.StringVar()
+        lbl(opts, "這家店檢查間隔（秒，空白＝跟主畫面）").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        tk.Entry(opts, textvariable=store_iv_var, width=8).grid(row=4, column=1, sticky="w", padx=8, pady=(4, 0))
         opts.columnconfigure(1, weight=1)
 
         # Per-product checkout options (shown for the product selected on the right).
@@ -823,6 +830,54 @@ class MonitorApp:
         size_entry.pack(side="left", padx=(6, 12), fill="x", expand=True)
         tk.Label(prow, text="數量", bg=CARD, fg=INK).pack(side="left")
         tk.Spinbox(prow, from_=1, to=99, width=4, textvariable=qty_var).pack(side="left", padx=(6, 10))
+        chip_row = tk.Frame(pbox, bg=CARD)
+        chip_row.pack(fill="x", padx=12, pady=(0, 6))
+        chip_state = {"sizes": [], "handle": None}
+
+        def render_chips(*_a):
+            for w in chip_row.winfo_children():
+                w.destroy()
+            if not chip_state["sizes"]:
+                return
+            tk.Label(chip_row, text="點尺寸排順序：", bg=CARD, fg=MUTED, font=(SANS, 9)).pack(side="left")
+            chosen = [x.lower() for x in core.parse_size_list(size_var.get())]
+            for size in chip_state["sizes"]:
+                on = size.lower() in chosen
+                text = f"{chosen.index(size.lower()) + 1}  {size}" if on else size
+                RoundedButton(chip_row, text, lambda v=size: toggle_size(v),
+                              bg=GREEN if on else "white", fg="white" if on else INK,
+                              font=(SANS, 9, "bold" if on else "normal"), outline=None if on else LINE,
+                              padx=10, pady=3).pack(side="left", padx=(0, 4))
+
+        def toggle_size(size):
+            cur = core.parse_size_list(size_var.get())
+            low = [x.lower() for x in cur]
+            if size.lower() in low:
+                cur.pop(low.index(size.lower()))
+            else:
+                cur.append(size)
+            size_var.set(", ".join(cur))
+
+        size_var.trace_add("write", render_chips)
+
+        def load_sizes(domain, handle, currency):
+            chip_state.update(sizes=[], handle=handle)
+            render_chips()
+
+            def work():
+                try:
+                    sizes = core.product_sizes(core.fetch_product_json(domain, handle, retries=1, currency=currency))
+                except Exception:  # noqa: BLE001 - chips are a convenience; typing still works
+                    sizes = []
+
+                def apply():
+                    if chip_state["handle"] == handle and win.winfo_exists():
+                        chip_state["sizes"] = sizes
+                        render_chips()
+                self.events.put(("call", apply))
+
+            threading.Thread(target=work, daemon=True).start()
+
         tk.Label(pbox, text="補貨時依序挑第一個有貨的尺寸開結帳頁；都沒貨就只通知、不開頁。"
                             "留空＝用這家店的預設，再空＝第一個有貨的款式。",
                  bg=CARD, fg=MUTED, font=(SANS, 9), anchor="w", justify="left", wraplength=540).pack(
@@ -846,6 +901,7 @@ class MonitorApp:
                 store_box.insert("end", f"{s['domain']}（{len(s['targets'])}）")
             prod_box.delete(0, "end")
             state["prod"] = None
+            chip_state.update(sizes=[], handle=None)
             prod_title.config(text="選右邊清單的商品，設定它的結帳尺寸與數量", fg=MUTED)
             size_var.set("")
             qty_var.set("1")
@@ -860,6 +916,7 @@ class MonitorApp:
                         extra.append("尺寸 " + ">".join(t["size_priority"]))
                     prod_box.insert("end", t["handle"] + (f"（{'・'.join(extra)}）" if extra else ""))
                 store_size_var.set(", ".join(st.get("size_priority", [])))
+                store_iv_var.set(str(st["interval"]) if st.get("interval") else "")
                 kw_var.set(", ".join(st.get("keywords", [])))
                 ex_var.set(", ".join(st.get("exclude_keywords", [])))
                 watch_var.set(bool(st.get("watch_new", True)))
@@ -892,6 +949,8 @@ class MonitorApp:
                 prod_title.config(text=f"結帳設定：{t.get('label') or t['handle']}", fg=INK)
                 size_var.set(", ".join(t.get("size_priority", [])))
                 qty_var.set(str(core.sanitize_quantity(t.get("quantity"))))
+                st = selected_store(core.load_config(self.config_path)) or {}
+                load_sizes(st.get("domain"), t["handle"], st.get("currency", ""))
 
         def save_prod_opts():
             if not state["prod"]:
@@ -923,6 +982,11 @@ class MonitorApp:
             st["watch_new"] = bool(watch_var.get())
             st["price_alerts"] = dict(price_modes).get(price_var.get(), "drop")
             st["size_priority"] = core.parse_size_list(store_size_var.get())
+            iv = store_iv_var.get().strip()
+            if iv.isdigit() and int(iv) > 0:
+                st["interval"] = max(30, min(3600, int(iv)))
+            else:
+                st.pop("interval", None)
             if json.dumps(st, sort_keys=True) != before:
                 core.save_json(self.config_path, cfg)
 
@@ -935,8 +999,10 @@ class MonitorApp:
                 if "/products/" in text:
                     sel_domain = None if re.search(r"[a-z0-9-]+\.[a-z]", text.lower().split("/products/")[0]) \
                         else (selected_store(cfg) or {}).get("domain")
+                    existed = {s["id"] for s in cfg["stores"]}
                     added = core.add_target(cfg, text, store=sel_domain)
                     st = core.get_store(cfg, core.normalize_domain(text)) if sel_domain is None else core.get_store(cfg, sel_domain)
+                    created = bool(st) and st["id"] not in existed
                     if not added:
                         messagebox.showinfo("已在清單中", "這個商品已經在監測清單裡了。", parent=win)
                 else:
@@ -949,8 +1015,89 @@ class MonitorApp:
             core.save_json(self.config_path, cfg)
             add_var.set("")
             refresh(select_id=st["id"] if st else None)
-            if st:
-                self._probe_store_async(st["domain"], win)
+            if st and created:
+                run_probe(st["id"])
+
+        def run_probe(store_id):
+            """Check the shop in the background, then show findings + one-click suggestions."""
+            cfg = core.load_config(self.config_path)
+            st = core.get_store(cfg, store_id)
+            if not st:
+                return
+            self.add_card("檢查商店中", f"{st['domain']}：確認是不是 Shopify、幣別、商品數與回應速度…")
+
+            def work():
+                report = core.probe_store(st["domain"])
+                self.events.put(("call", lambda: show_probe(store_id, report)))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_probe(store_id, r):
+            if not win.winfo_exists():
+                return
+            dlg = tk.Toplevel(win)
+            dlg.title(f"商店檢查：{r['domain']}")
+            dlg.configure(bg=BG)
+            dlg.transient(win)
+            box = tk.Frame(dlg, bg=CARD, highlightbackground=LINE, highlightthickness=1)
+            box.pack(fill="both", expand=True, padx=14, pady=14)
+            ok = r["ok"]
+            tk.Label(box, text=("✅ 可以監測" if ok else "⚠ 可能無法監測") + f"　{r['domain']}", bg=CARD,
+                     fg=GREEN if ok else RED, font=(SANS, 12, "bold"), anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+            facts = []
+            if r["problem"]:
+                facts.append(r["problem"])
+            if ok:
+                facts.append(f"幣別：{r['currency'] or '讀不到（價格照商店預設顯示）'}")
+                facts.append(f"公開商品數：{'250 件以上' if r['products'] >= 250 else str(r['products']) + ' 件'}")
+                if r.get("latency") is not None:
+                    facts.append(f"回應時間：{r['latency']} 秒")
+                if r.get("sizes"):
+                    facts.append("常見尺寸：" + "、".join(r["sizes"]))
+            facts += r["notes"]
+            tk.Label(box, text="\n".join("・" + f for f in facts), bg=CARD, fg="#374151", justify="left",
+                     anchor="w", wraplength=420).pack(fill="x", padx=14)
+            sug = r.get("suggest") or {}
+            names = {"currency": lambda v: f"幣別設為 {v}",
+                     "watch_new": lambda v: "關閉整店上新監測（之後可改成填關鍵字再打開）",
+                     "interval": lambda v: f"這家店每 {v} 秒檢查一次（避免被限流）"}
+            picks = {}
+            if ok and sug:
+                tk.Label(box, text="建議設定", bg=CARD, fg=INK, font=(SANS, 10, "bold"), anchor="w").pack(
+                    fill="x", padx=14, pady=(10, 2))
+                for k, v in sug.items():
+                    picks[k] = tk.BooleanVar(value=True)
+                    tk.Checkbutton(box, text=names.get(k, lambda x: f"{k} = {x}")(v), variable=picks[k], bg=CARD,
+                                   activebackground=CARD, highlightthickness=0, bd=0, anchor="w").pack(fill="x", padx=14)
+            row = tk.Frame(box, bg=CARD)
+            row.pack(fill="x", padx=14, pady=12)
+
+            def apply():
+                cfg = core.load_config(self.config_path)
+                st = core.get_store(cfg, store_id)
+                if st:
+                    for k, var in picks.items():
+                        if var.get():
+                            st[k] = sug[k]
+                    core.save_json(self.config_path, cfg)
+                    refresh(select_id=store_id)
+                    self.add_card("已套用建議設定", f"{st['domain']}：" + ("、".join(
+                        names[k](sug[k]) for k, v in picks.items() if v.get()) or "沒有變更"))
+                dlg.destroy()
+
+            def drop_store():
+                cfg = core.load_config(self.config_path)
+                core.remove_store(cfg, store_id)
+                core.save_json(self.config_path, cfg)
+                state["sel"] = None
+                refresh()
+                dlg.destroy()
+
+            if picks:
+                _btn(row, "套用建議", apply, primary=True).pack(side="right")
+            if not ok:
+                _btn(row, "移除這家店", drop_store).pack(side="right", padx=6)
+            _btn(row, "關閉" if picks or not ok else "好", dlg.destroy).pack(side="right", padx=6)
 
         def do_remove_product():
             sel = prod_box.curselection()
@@ -1006,6 +1153,7 @@ class MonitorApp:
         _btn(actions, "移除商品", do_remove_product).pack(side="left")
         _btn(actions, "移除商店", do_remove_store).pack(side="left", padx=6)
         _btn(actions, "加入預設清單", do_presets).pack(side="left")
+        _btn(actions, "檢查商店", lambda: state["sel"] and run_probe(state["sel"])).pack(side="left", padx=6)
         _btn(actions, "儲存", lambda: (save_prod_opts(), save_store_opts(), refresh()), primary=True).pack(side="right")
         refresh()
 
@@ -1174,26 +1322,6 @@ class MonitorApp:
         _btn(ntab, "儲存通知設定", do_save, primary=True).pack(pady=18)
         win.protocol("WM_DELETE_WINDOW", lambda: (save_prod_opts(), save_store_opts(quiet=True), win.destroy()))
         nb.select(tab)
-
-    def _probe_store_async(self, domain, parent):
-        """Tell the user right away if a newly added shop is not a reachable Shopify store."""
-        def work():
-            try:
-                core._fetch_json(f"https://{domain}/products.json?limit=1", retries=1)
-                return
-            except Exception as e:  # noqa: BLE001
-                code = getattr(e, "code", None)
-                if code == 404:
-                    msg = f"{domain} 看起來不是 Shopify 商店（找不到 /products.json），可能無法監測。"
-                elif code in (401, 403, 430):
-                    msg = f"{domain} 擋住了自動查詢（{code}），這家店可能無法監測。"
-                elif code == 429:
-                    msg = f"{domain} 暫時限流（429），稍後會自動重試。"
-                else:
-                    msg = f"暫時連不到 {domain}：{e}"
-            self.events.put(("error", msg))
-
-        threading.Thread(target=work, daemon=True).start()
 
 
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):
