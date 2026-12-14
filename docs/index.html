@@ -50,12 +50,26 @@
   .browse-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:#fff; margin:6px 2px 2px; }
   .browse-head b { font-size:16px; text-shadow:0 1px 3px rgba(20,40,80,.35); }
   .browse-head .chip { padding:7px 12px; }
-  .mini { display:flex; gap:12px; align-items:center; background:rgba(255,255,255,.94); border-radius:18px; padding:10px 12px; margin:8px 0; box-shadow:0 4px 12px rgba(70,100,160,.14); }
-  .mini img, .mini .noimg { width:64px; height:64px; border-radius:10px; object-fit:cover; background:#eee; flex:0 0 auto; }
-  .mini .t { flex:1; min-width:0; }
-  .mini .t a { color:#1a4f9c; font-weight:700; text-decoration:none; font-size:14px; }
-  .mini .t div { font-size:12px; color:#5a6b80; margin-top:3px; }
-  .mini .btn { flex:0 0 auto; padding:8px 12px; font-size:13px; }
+  html, body { overflow-x:hidden; }
+  .sortbar { display:flex; gap:6px; overflow-x:auto; margin:4px 2px 10px; scrollbar-width:none; }
+  .sortbar::-webkit-scrollbar { display:none; }
+  .sortbar button { flex:0 0 auto; border:0; border-radius:999px; padding:7px 12px; font-size:13px; background:rgba(255,255,255,.75); color:#1f2d3d; cursor:pointer; font-family:inherit; }
+  .sortbar button.on { background:#1f2d3d; color:#fff; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(158px, 1fr)); gap:10px; }
+  .tile { background:rgba(255,255,255,.96); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 4px 12px rgba(70,100,160,.14); }
+  .tile .pic { position:relative; aspect-ratio:1/1; background:#f3f4f6; cursor:pointer; }
+  .tile .pic img { width:100%; height:100%; object-fit:cover; display:block; }
+  .tile .dots { position:absolute; left:0; right:0; bottom:6px; display:flex; justify-content:center; gap:4px; }
+  .tile .dots i { width:6px; height:6px; border-radius:50%; background:rgba(0,0,0,.22); }
+  .tile .dots i.on { background:#1f2d3d; }
+  .tile .tag { position:absolute; left:8px; top:8px; font-size:11px; font-weight:700; border-radius:999px; padding:3px 8px; background:#e2f6e8; color:#0a7d2c; }
+  .tile .tag.out { background:#eee; color:#666; }
+  .tile .tag.soon { background:#efe7ff; color:#6d3fd1; }
+  .tile .t { padding:9px 11px 0; flex:1; }
+  .tile .t a { color:#1a4f9c; font-weight:700; text-decoration:none; font-size:13px; line-height:1.35;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .tile .t div { font-size:12px; color:#5a6b80; margin-top:4px; }
+  .tile .btn { margin:9px 10px 10px; padding:8px; font-size:13px; flex:0 0 auto; }
   .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
   .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
   .badge.soon { background:#efe7ff; color:#6d3fd1; }
@@ -320,7 +334,7 @@ async function load() {
                soon: true, quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
     });
     catalogHandles = new Set(cat.keys());
-    catalogItems = [...cat.values()].map(p => ({ handle: p.h, title: p.t, img: fixImg(p.img),
+    catalogItems = [...cat.values()].map(p => ({ handle: p.h, title: p.t, img: fixImg(p.img).replace("width=168", "width=420"), pub: p.pub,
       price: Math.min(...(p.v || []).map(v => v[3]).filter(x => x > 0), Infinity), inCount: (p.v || []).filter(v => v[2]).length,
       total: (p.v || []).length, soon: !!p.soon }));
     staleWarn = false;
@@ -363,17 +377,26 @@ function renderBrowse(list, terms) {
       <button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button></div></section>`;
     return;
   }
+  const sorts = [["default", "預設"], ["instock", "有貨優先"], ["new", "最新"], ["low", "價格低→高"], ["high", "價格高→低"]];
   const items = b.items.filter(it => !terms.length || terms.some(q => it.title.toLowerCase().includes(q)));
-  list.innerHTML = head + `<p class="note" style="color:#fff;padding:2px 4px 4px;text-align:left">點「⭐ 加入快選」把想搶的商品放到主清單最上面；可以用上面的搜尋框篩選。</p>` +
-    (items.length ? items.map(it => {
+  const by = { instock: (x, y) => (y.inCount > 0) - (x.inCount > 0), new: (x, y) => String(y.pub || "").localeCompare(String(x.pub || "")),
+               low: (x, y) => x.price - y.price, high: (x, y) => (isFinite(y.price) ? y.price : -1) - (isFinite(x.price) ? x.price : -1) }[b.sort];
+  if (by) items.sort(by);
+  list.innerHTML = head + `<div class="sortbar">${sorts.map(([k, t]) => `<button type="button" data-sort="${k}" class="${(b.sort || "default") === k ? "on" : ""}">${t}</button>`).join("")}</div>` +
+    (items.length ? `<div class="grid">` + items.map(it => {
       const key = b.host === STORE ? it.handle : extKey(b.host, it.handle);
       const on = quick.includes(key) || (b.host === STORE && (lastData || []).some(c => c.handle === it.handle && !c.quick));
       const url = `https://${b.host}/products/${it.handle}`;
-      const status = it.soon ? "即將發售" : it.total ? (it.inCount ? `有貨 ${it.inCount}/${it.total}` : "已售完") : "";
-      return `<div class="mini">${it.img ? `<img src="${esc(it.img)}" alt="" loading="lazy">` : `<span class="noimg"></span>`}
-        <div class="t"><a href="${url}">${esc(it.title)}</a><div>${isFinite(it.price) ? fmtPrice(it.price) + "　·　" : ""}${status}</div></div>
+      const status = it.soon ? "即將發售" : it.total ? (it.inCount ? `有貨 ${it.inCount}/${it.total}` : "已售完") : "";  // tile badge
+      const imgs = it.imgs?.length ? it.imgs : (it.img ? [it.img] : []);
+      const tagCls = it.soon ? "soon" : it.total && !it.inCount ? "out" : "";
+      return `<div class="tile">
+        <div class="pic" data-imgs="${esc(JSON.stringify(imgs))}" data-i="0">${imgs.length ? `<img src="${esc(imgs[0])}" alt="${esc(it.title)}" loading="lazy">` : ""}
+          ${status ? `<span class="tag ${tagCls}">${status}</span>` : ""}
+          ${imgs.length > 1 ? `<span class="dots">${imgs.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("")}</span>` : ""}</div>
+        <div class="t"><a href="${url}">${esc(it.title)}</a><div>${isFinite(it.price) ? fmtPrice(it.price) : ""}</div></div>
         <button type="button" class="btn star${on ? " on" : ""}" data-addkey="${esc(key)}"${on ? " disabled" : ""}>${on ? "已加入" : "⭐ 加入快選"}</button></div>`;
-    }).join("") : `<p class="note">沒有符合的商品。</p>`);
+    }).join("") + `</div>` : `<p class="note">沒有符合的商品。</p>`);
 }
 
 function render() {
@@ -440,6 +463,19 @@ function addQuick(h) {
 document.getElementById("list").addEventListener("click", e => {
   const add = e.target.closest("[data-quick]");
   if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
+  const sb = e.target.closest("[data-sort]");
+  if (sb && browse) { browse.sort = sb.dataset.sort; render(); return; }
+  const pic = e.target.closest(".pic[data-imgs]");
+  if (pic) {
+    const imgs = JSON.parse(pic.dataset.imgs || "[]");
+    if (imgs.length > 1) {
+      const i = (Number(pic.dataset.i) + 1) % imgs.length;
+      pic.dataset.i = i;
+      pic.querySelector("img").src = imgs[i];
+      pic.querySelectorAll(".dots i").forEach((d, k) => d.classList.toggle("on", k === i));
+    }
+    return;
+  }
   if (e.target.closest("#closeBrowse")) { browse = null; query = ""; qEl.value = ""; render(); return; }
   const ak = e.target.closest("[data-addkey]");
   if (ak) {
@@ -511,12 +547,16 @@ async function openBrowse(host, u) {
     const j = await r.json();
     if (!Array.isArray(j.products)) throw new Error("format");
     mine.items = j.products.map(p => {
-      let img = (p.images || [])[0]?.src || "";
-      if (img.startsWith("//")) img = "https:" + img;
-      if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=128";
+      const imgs = (p.images || []).slice(0, 6).map(x => {
+        let img = x?.src || "";
+        if (img.startsWith("//")) img = "https:" + img;
+        if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=420";
+        return img;
+      }).filter(Boolean);
+      const img = imgs[0] || "";
       const vs = p.variants || [];
       const prices = vs.map(v => Math.round(parseFloat(v.price) * 100)).filter(x => x > 0);
-      return { handle: p.handle, title: p.title || p.handle, img, price: prices.length ? Math.min(...prices) : Infinity,
+      return { handle: p.handle, title: p.title || p.handle, img, imgs, pub: p.published_at || p.created_at || "", price: prices.length ? Math.min(...prices) : Infinity,
                inCount: vs.filter(v => v.available).length, total: vs.length };
     });
   } catch {
