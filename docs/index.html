@@ -44,6 +44,25 @@
   .v.in.sel { background:#1f8a3d; color:#fff; }
   .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
   .err { background:#ffe9e9; color:#900; border-radius:10px; padding:10px 12px; margin:10px 0; font-size:14px; }
+  .chip.set { background:#1f2d3d; color:#fff; }
+  dialog.sheet { border:0; border-radius:22px; padding:0; width:min(560px, calc(100% - 20px)); max-height:90vh; color:#14202e;
+    box-shadow:0 18px 48px rgba(30,50,90,.35); font-family:inherit; }
+  dialog.sheet::backdrop { background:rgba(20,32,46,.38); }
+  .sheet .top { display:flex; align-items:center; justify-content:space-between; padding:16px 18px 6px; }
+  .sheet .top h2 { margin:0; font-size:18px; }
+  .sheet .x { border:0; background:#eef2f8; border-radius:999px; width:32px; height:32px; font-size:16px; cursor:pointer; }
+  .sheet .body { padding:4px 18px 6px; overflow:auto; max-height:calc(90vh - 130px); }
+  .sheet .sec { background:#f4f7fc; border-radius:16px; padding:12px 14px; margin:10px 0; }
+  .sheet h3 { margin:0 0 2px; font-size:15px; }
+  .sheet .hint { font-size:12px; color:#5a6b80; margin:0 0 6px; line-height:1.5; }
+  .sheet label { display:block; font-size:12px; color:#3d4c5f; margin:8px 0 3px; }
+  .sheet input { width:100%; padding:9px 11px; border:1px solid #d7e2f5; border-radius:10px; font-size:16px; background:#fff; color:#14202e; }
+  .sheet .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+  .sheet .row { display:flex; gap:8px; margin-top:10px; }
+  .sheet .msg { font-size:13px; color:#0a7d2c; min-height:18px; margin-top:8px; line-height:1.5; }
+  .sheet .msg.bad { color:#b42318; }
+  .sheet .foot { display:flex; gap:8px; padding:12px 18px 16px; border-top:1px solid #eef2f8; }
+  .sheet button.btn { cursor:pointer; font-family:inherit; }
 </style>
 </head>
 <body>
@@ -55,13 +74,74 @@
   <input type="search" id="q" placeholder="搜尋商品…" aria-label="搜尋商品">
   <button class="chip" id="onlyIn" aria-pressed="false">只看有貨</button>
   <button class="chip" id="refresh">重新整理</button>
+  <button class="chip" id="openSet" aria-haspopup="dialog">⚙ 結帳設定</button>
 </div>
+<dialog class="sheet" id="setDlg" aria-labelledby="setTitle">
+  <form method="dialog" id="setForm">
+    <div class="top"><h2 id="setTitle">結帳設定</h2><button class="x" value="cancel" aria-label="關閉">✕</button></div>
+    <div class="body">
+      <div class="sec">
+        <h3>尺寸優先順序</h3>
+        <p class="hint">打開網頁時預設勾選最前面有貨的尺寸，例如「M, L, S」。桌面程式替商品設的尺寸會優先使用。</p>
+        <input id="fSizes" placeholder="M, L, S" autocomplete="off" autocapitalize="characters">
+      </div>
+      <div class="sec">
+        <h3>收件資料預填</h3>
+        <p class="hint">按「直接結帳」時帶進結帳頁。只存在這個瀏覽器，不會上傳，也不存卡號；付款一律由你自己按。部分商店可能只吃得進一部分欄位。</p>
+        <div class="grid2" id="fProfile"></div>
+      </div>
+      <div class="sec">
+        <h3>測試</h3>
+        <p class="hint">「演練結帳」會照上面的設定開一個有貨商品的結帳頁，不會付款，看完直接關掉即可。<br>「即時查庫存測試」檢查這個瀏覽器能不能直接向商店查庫存（之後做補貨通知要用）。</p>
+        <div class="row">
+          <button type="button" class="btn" id="dryBtn">演練結帳</button>
+          <button type="button" class="btn" id="liveBtn">即時查庫存測試</button>
+        </div>
+        <div class="msg" id="setMsg" role="status"></div>
+      </div>
+    </div>
+    <div class="foot">
+      <button type="button" class="btn" id="clearBtn">清除資料</button>
+      <button type="button" class="btn buy" id="saveBtn">儲存</button>
+    </div>
+  </form>
+</dialog>
 <main id="list"><p class="note">載入庫存中…</p></main>
 <p class="note">資料由 GitHub 監測機器人每 5 分鐘更新；補貨、上新與降價會即時通知 Discord / Telegram。<br>在手機瀏覽器選「加入主畫面」可當 App 使用。</p>
 <script>
 const RAW = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/";
 const STORE = "skylrk.com";
-const picked = {}; // handle -> 使用者點選要一起結帳的款式 id 陣列（未設定時預設第一個有貨）
+let picked = {}; // handle -> 使用者點選要一起結帳的款式 id 陣列（未設定時依尺寸優先順序）
+
+// ----- 結帳設定（只存在這個瀏覽器的 localStorage）-----
+const PREFS_KEY = "mnbot.checkout.v1";
+const PROFILE_FIELDS = [
+  ["email", "Email", "email"], ["phone", "電話", "tel"],
+  ["first_name", "名（First name）", "given-name"], ["last_name", "姓（Last name）", "family-name"],
+  ["address1", "地址", "address-line1"], ["address2", "地址 2（公寓、樓層）", "address-line2"],
+  ["city", "城市", "address-level2"], ["province", "州／省", "address-level1"],
+  ["zip", "郵遞區號", "postal-code"], ["country", "國家", "country-name"],
+];
+function loadPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+    return { sizes: Array.isArray(p.sizes) ? p.sizes : [], profile: p.profile && typeof p.profile === "object" ? p.profile : {} };
+  } catch { return { sizes: [], profile: {} }; }
+}
+let prefs = loadPrefs();
+const parseSizes = t => [...new Set(String(t || "").split(/[,，、>＞→\n]+/).map(x => x.trim()).filter(Boolean))];
+
+// Shopify cart permalink + optional checkout[...] pre-fill (same fields as the desktop app).
+function checkoutUrl(items) {
+  const q = new URLSearchParams();
+  for (const [k] of PROFILE_FIELDS) {
+    const v = String(prefs.profile[k] || "").trim();
+    if (!v) continue;
+    q.append(k === "email" ? "checkout[email]" : `checkout[shipping_address][${k}]`, v);
+  }
+  const qs = q.toString();
+  return `https://${STORE}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
+}
 let onlyIn = false, query = "", lastData = null, loading = false, staleWarn = false;
 
 async function getJSON(url) {
@@ -96,8 +176,14 @@ function variantSort(a, b) {
 const SIZE_ALIAS = { "2xs": "xxs", "xx-small": "xxs", "x-small": "xs", "small": "s", "medium": "m", "large": "l",
   "x-large": "xl", "2xl": "xxl", "xx-large": "xxl", "3xl": "xxxl", "one size": "os", "o/s": "os" };
 const sizeKey = s => { const t = String(s || "").trim().toLowerCase().replace(/\s+/g, " "); return SIZE_ALIAS[t] || t; };
+// Order: the product's own list (desktop config) > this browser's list > the store default.
+function sizePriority(c) {
+  if (c.tprio?.length) return c.tprio;
+  if (prefs.sizes.length) return prefs.sizes;
+  return c.sprio || [];
+}
 function defaultPick(c, inRows) {
-  for (const want of c.prio || []) {
+  for (const want of sizePriority(c)) {
     const r = inRows.find(r => r.label.split("/").some(p => sizeKey(p) === sizeKey(want)));
     if (r) return [String(r.id)];
   }
@@ -148,7 +234,7 @@ async function load() {
       let img = state._images?.[t.handle] || "";
       if (img.startsWith("//")) img = "https:" + img;
       if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=168";
-      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1, prio: (t.size_priority?.length ? t.size_priority : config.sizePriority) || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
+      cards.push({ handle: t.handle, title, rows, inCount: inRows.length, auto: !!t.auto, img, currency: config.currency || "", qty: t.quantity || 1, tprio: t.size_priority || [], sprio: config.sizePriority || [], search: ((t.label || "") + " " + (t.note || "")).toLowerCase() });
     }
     lastData = cards;
     staleWarn = false;
@@ -200,7 +286,7 @@ function render() {
     const pickRows = inRows.filter(r => pickIds.includes(String(r.id)));
     const shortLabel = r => esc(r.label.split(" / ").pop());
     const qtyLabel = c.qty > 1 ? ` ×${c.qty}` : "";
-    const cartHref = `https://${STORE}/cart/${pickRows.map(r => `${r.id}:${c.qty}`).join(",")}?checkout`;
+    const cartHref = checkoutUrl(pickRows.map(r => [r.id, c.qty]));
     const prices = c.rows.map(r => r.price).filter(p => p > 0);
     const minPrice = prices.length ? Math.min(...prices) : 0;
     const priceRange = prices.length && Math.max(...prices) !== minPrice;
@@ -237,6 +323,73 @@ document.getElementById("list").addEventListener("click", e => {
 document.getElementById("q").addEventListener("input", e => { query = e.target.value; render(); });
 document.getElementById("onlyIn").addEventListener("click", e => { onlyIn = !onlyIn; e.target.classList.toggle("on", onlyIn); e.target.setAttribute("aria-pressed", String(onlyIn)); render(); });
 document.getElementById("refresh").addEventListener("click", load);
+
+// ----- 結帳設定面板 -----
+const dlg = document.getElementById("setDlg"), msg = document.getElementById("setMsg");
+document.getElementById("fProfile").innerHTML = PROFILE_FIELDS.map(([k, label, ac]) =>
+  `<div><label for="f_${k}">${label}</label><input id="f_${k}" autocomplete="${ac}"${k === "email" ? ' type="email"' : k === "phone" ? ' type="tel"' : ""}></div>`).join("");
+function say(text, bad) { msg.textContent = text; msg.classList.toggle("bad", !!bad); }
+function fillForm() {
+  document.getElementById("fSizes").value = prefs.sizes.join(", ");
+  for (const [k] of PROFILE_FIELDS) document.getElementById("f_" + k).value = prefs.profile[k] || "";
+}
+function readForm() {
+  const profile = {};
+  for (const [k] of PROFILE_FIELDS) { const v = document.getElementById("f_" + k).value.trim(); if (v) profile[k] = v; }
+  return { sizes: parseSizes(document.getElementById("fSizes").value), profile };
+}
+function savePrefs() {
+  prefs = readForm();
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { say("這個瀏覽器不允許儲存（可能是無痕模式）。", true); return false; }
+  picked = {};               // re-apply the size priority to every card
+  markSetChip();
+  render();
+  return true;
+}
+function markSetChip() {
+  const on = prefs.sizes.length || Object.keys(prefs.profile).length;
+  document.getElementById("openSet").classList.toggle("set", !!on);
+}
+document.getElementById("openSet").addEventListener("click", () => {
+  fillForm(); say("");
+  if (dlg.showModal) dlg.showModal(); else dlg.setAttribute("open", "");
+});
+document.getElementById("saveBtn").addEventListener("click", () => { if (savePrefs()) dlg.close(); });
+document.getElementById("clearBtn").addEventListener("click", () => {
+  if (!confirm("清除這個瀏覽器裡的尺寸優先順序和收件資料？")) return;
+  localStorage.removeItem(PREFS_KEY);
+  prefs = { sizes: [], profile: {} };
+  fillForm(); picked = {}; markSetChip(); render(); say("已清除。");
+});
+document.getElementById("dryBtn").addEventListener("click", () => {
+  if (!savePrefs()) return;
+  // Prefer a product that has one of your sizes in stock; else any in-stock product.
+  const hasWanted = c => c.rows.some(r => r.available && sizePriority(c).some(w => r.label.split("/").some(p => sizeKey(p) === sizeKey(w))));
+  const c = (lastData || []).find(hasWanted) || (lastData || []).find(c => c.rows.some(r => r.available));
+  if (!c) { say("目前沒有有貨的商品可以演練，等有貨時再試。", true); return; }
+  const inRows = c.rows.filter(r => r.available);
+  const row = inRows.find(r => String(r.id) === defaultPick(c, inRows)[0]);
+  window.open(checkoutUrl([[row.id, c.qty]]), "_blank", "noopener");
+  const n = Object.keys(prefs.profile).length;
+  say(`已開啟「${c.title} / ${row.label.split(" / ").pop()}」的結帳頁` + (n ? `，帶入 ${n} 個收件欄位。` : "（還沒填收件資料）。") +
+      "看完直接關掉，不會付款。");
+});
+document.getElementById("liveBtn").addEventListener("click", async () => {
+  const c = (lastData || [])[0];
+  if (!c) { say("資料還沒載入，稍等再試。", true); return; }
+  say("測試中…");
+  const t0 = performance.now();
+  try {
+    const r = await fetch(`https://${STORE}/products/${c.handle}.js?t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const n = (j.variants || []).filter(v => v.available).length;
+    say(`✅ 可以直接查（${Math.round(performance.now() - t0)} 毫秒，${j.title}：${n} 款有貨）。之後可以做「補貨跳通知」和「發售倒數」，請截圖這段給我。`);
+  } catch (e) {
+    say(`❌ 這個瀏覽器不能直接向商店查庫存（${e.message || e}）。網頁版就維持 GitHub 每 5 分鐘的資料，即時功能請用桌面程式。請截圖這段給我。`, true);
+  }
+});
+markSetChip();
 load();
 setInterval(() => { if (!document.hidden) load(); }, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
