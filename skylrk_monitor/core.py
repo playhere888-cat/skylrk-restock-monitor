@@ -1,4 +1,5 @@
-"""Core logic for the SKYLRK restock monitor program.
+"""Core logic for Restock Radar, a restock / new-product monitor for any
+Shopify store (formerly the SKYLRK restock monitor).
 
 Shopify stores expose a public product JSON at
 https://<store>/products/<handle>.js where each variant carries an
@@ -21,16 +22,33 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-USER_AGENT = "skylrk-restock-monitor/2.0 (+https://github.com/playhere888-cat/skylrk-restock-monitor)"
+APP_NAME = "Restock Radar"
+USER_AGENT = "restock-radar/2.0 (+https://github.com/playhere888-cat/skylrk-restock-monitor)"
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _user_data_dir():
+def _user_data_dir(legacy=False):
+    win, mac, nix = ("SKYLRKMonitor", "SKYLRKMonitor", "skylrk-monitor") if legacy else \
+        ("RestockRadar", "RestockRadar", "restock-radar")
     if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA") or Path.home()) / "SKYLRKMonitor"
+        return Path(os.environ.get("APPDATA") or Path.home()) / win
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "SKYLRKMonitor"
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "skylrk-monitor"
+        return Path.home() / "Library" / "Application Support" / mac
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / nix
+
+
+def _migrate_user_data_dir(new):
+    """First launch after the rename: carry settings/config/state/log over."""
+    old = _user_data_dir(legacy=True)
+    try:
+        if new.exists() or not old.is_dir():
+            return
+        new.mkdir(parents=True, exist_ok=True)
+        for f in old.iterdir():
+            if f.is_file():
+                shutil.copy2(f, new / f.name)
+    except OSError:
+        pass
 
 
 def _data_dir():
@@ -41,14 +59,14 @@ def _data_dir():
     builds (and read-only installs) use the per-user data directory; a repo
     checkout (including GitHub Actions) keeps using the project root.
     """
-    env = os.environ.get("SKYLRK_DATA_DIR")
+    env = os.environ.get("RESTOCK_RADAR_DATA_DIR") or os.environ.get("SKYLRK_DATA_DIR")
     if env:
         return Path(env)
-    if getattr(sys, "frozen", False):
-        return _user_data_dir()
-    if os.access(ROOT, os.W_OK):
-        return ROOT
-    return _user_data_dir()
+    if getattr(sys, "frozen", False) or not os.access(ROOT, os.W_OK):
+        d = _user_data_dir()
+        _migrate_user_data_dir(d)
+        return d
+    return ROOT
 
 
 DATA_DIR = _data_dir()
@@ -116,19 +134,144 @@ def sanitize_quantity(value):
         return 1
 
 
+# ---------- multi-store config ----------
+#
+# config.json (v2):
+# {
+#   "version": 2,
+#   "stores": [
+#     {"id": "skylrk", "domain": "skylrk.com", "currency": "USD",
+#      "watch_new": true,                 # 上新 detection on the whole catalog
+#      "keywords": [], "exclude_keywords": [],  # 上新 filter (empty = all)
+#      "price_alerts": "drop",            # drop | any | off
+#      "targets": [{"handle": "...", "label": "...", "variants": [], "quantity": 1}]}
+#   ]
+# }
+# A v1 file ({"store": ..., "targets": [...]}) is migrated on load.
+
+PRICE_MODES = ("drop", "any", "off")
+
+
+def normalize_domain(text):
+    """'https://www.Shop.com/products/x?y' -> 'www.shop.com'."""
+    text = (text or "").strip().lower()
+    text = re.sub(r"^[a-z]+://", "", text)
+    text = text.split("/")[0].split("?")[0].split("#")[0]
+    text = text.split("@")[-1].split(":")[0].strip(".")
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", text):
+        raise ValueError(f"看不懂的商店網址：{text!r}（例如 shop.example.com 或 xxx.myshopify.com）")
+    return text
+
+
+def store_id_for(domain, existing=()):
+    base = domain[4:] if domain.startswith("www.") else domain
+    base = re.sub(r"\.(myshopify\.)?(com|net|org|co|shop|store|tw|jp|io)(\.[a-z]{2})?$", "", base)
+    base = re.sub(r"[^a-z0-9]+", "-", base).strip("-") or "store"
+    sid, n = base, 2
+    while sid in existing:
+        sid, n = f"{base}-{n}", n + 1
+    return sid
+
+
+def _clean_store(st, existing_ids):
+    st = dict(st) if isinstance(st, dict) else {}
+    try:
+        st["domain"] = normalize_domain(st.get("domain") or st.get("store") or "")
+    except ValueError:
+        return None
+    st.pop("store", None)
+    sid = str(st.get("id") or "").strip()
+    if not sid or sid in existing_ids:
+        sid = store_id_for(st["domain"], existing_ids)
+    st["id"] = sid
+    st.setdefault("currency", "")
+    st.setdefault("watch_new", True)
+    for k in ("keywords", "exclude_keywords"):
+        v = st.get(k)
+        if isinstance(v, str):
+            v = [x.strip() for x in re.split(r"[,，\n]", v)]
+        st[k] = [str(x).strip() for x in (v or []) if str(x).strip()]
+    if st.get("price_alerts") not in PRICE_MODES:
+        st["price_alerts"] = "drop"
+    targets = st.get("targets")
+    st["targets"] = [t for t in (targets if isinstance(targets, list) else [])
+                     if isinstance(t, dict) and t.get("handle")]
+    for t in st["targets"]:
+        if "quantity" in t:
+            t["quantity"] = sanitize_quantity(t.get("quantity"))
+    return st
+
+
+def migrate_config(raw):
+    """Any config shape (v1 single-store, v2, garbage) -> clean v2 dict."""
+    raw = raw if isinstance(raw, dict) else {}
+    if isinstance(raw.get("stores"), list):
+        stores_in = raw["stores"]
+    elif raw.get("store") or raw.get("targets"):
+        stores_in = [{"id": "skylrk" if "skylrk" in str(raw.get("store", "skylrk.com")) else None,
+                      "domain": raw.get("store") or "skylrk.com",
+                      "currency": raw.get("currency", ""),
+                      "price_alerts": raw.get("price_alerts", "drop"),
+                      "targets": raw.get("targets") or []}]
+    else:
+        stores_in = []
+    out, ids = [], set()
+    for st in stores_in:
+        c = _clean_store(st, ids)
+        if c:
+            ids.add(c["id"])
+            out.append(c)
+    cfg = {k: v for k, v in raw.items() if k not in ("store", "targets", "currency", "stores", "price_alerts")}
+    cfg["version"] = 2
+    cfg["stores"] = out
+    return cfg
+
+
 def load_config(path=DEFAULT_CONFIG):
     migrate_legacy_file(Path(path).name)
-    config = load_json(path, {})
-    if not isinstance(config, dict):
-        config = {}
-    config.setdefault("store", "skylrk.com")
-    config.setdefault("currency", "")
-    targets = config.get("targets")
-    config["targets"] = targets if isinstance(targets, list) else []
-    for t in config["targets"]:
-        if isinstance(t, dict) and "quantity" in t:
-            t["quantity"] = sanitize_quantity(t.get("quantity"))
-    return config
+    return migrate_config(load_json(path, {}))
+
+
+def get_store(config, key):
+    """Find a store by id or domain (None if absent)."""
+    if not key:
+        return None
+    k = str(key).strip().lower()
+    try:
+        dom = normalize_domain(k)
+    except ValueError:
+        dom = None
+    for st in config["stores"]:
+        if st["id"] == k or st["domain"] == k or (dom and st["domain"] == dom):
+            return st
+    return None
+
+
+def add_store(config, domain, currency="", store_id=None):
+    """Add a store (idempotent). Returns (store, created)."""
+    dom = normalize_domain(domain)
+    existing = get_store(config, dom)
+    if existing:
+        return existing, False
+    st = _clean_store({"id": store_id, "domain": dom, "currency": currency},
+                      {s["id"] for s in config["stores"]})
+    config["stores"].append(st)
+    return st, True
+
+
+def remove_store(config, key):
+    st = get_store(config, key)
+    if not st:
+        return False
+    config["stores"] = [s for s in config["stores"] if s is not st]
+    return True
+
+
+def store_view(store):
+    """The single-store dict check_once / status_rows work on."""
+    return {"store": store["domain"], "currency": store.get("currency", ""), "targets": store["targets"],
+            "price_alerts": store.get("price_alerts", "drop"), "watch_new": store.get("watch_new", True),
+            "keywords": store.get("keywords", []), "exclude_keywords": store.get("exclude_keywords", [])}
 
 
 def parse_handle(text):
@@ -142,36 +285,83 @@ def parse_handle(text):
     raise ValueError(f"無法解析商品 handle：{text!r}（請貼商品頁網址 /products/... 或 handle）")
 
 
-def add_target(config, handle, label=None):
-    handle = parse_handle(handle)
-    for t in config["targets"]:
+def _resolve_store(config, text, store=None, create=False):
+    """Store for a product: explicit --store, else the URL's domain, else the only store."""
+    if store:
+        st = get_store(config, store)
+        if st is None and create:
+            st, _ = add_store(config, store)
+        if st is None:
+            raise ValueError(f"找不到商店：{store}")
+        return st
+    if "/products/" in (text or "") and re.search(r"[a-z0-9-]+\.[a-z]", text.lower().split("/products/")[0]):
+        dom = normalize_domain(text)
+        st = get_store(config, dom)
+        if st is None and create:
+            st, _ = add_store(config, dom)
+        if st is None:
+            raise ValueError(f"清單裡沒有商店 {dom}")
+        return st
+    if len(config["stores"]) == 1:
+        return config["stores"][0]
+    if not config["stores"]:
+        raise ValueError("還沒有任何商店：請貼完整商品網址（https://商店網域/products/...），或先新增商店")
+    raise ValueError("有多家商店：請貼完整商品網址，或指定商店")
+
+
+def add_target(config, text, label=None, store=None):
+    """Add a product (URL or handle). A URL from a new shop adds the shop too."""
+    handle = parse_handle(text)
+    st = _resolve_store(config, text, store, create=True)
+    for t in st["targets"]:
         if t.get("handle") == handle:
             return False
     entry = {"handle": handle, "variants": []}
     if label:
         entry["label"] = label
-    config["targets"].append(entry)
+    st["targets"].append(entry)
     return True
 
 
-def remove_target(config, handle):
-    handle = parse_handle(handle)
-    before = len(config["targets"])
-    config["targets"] = [t for t in config["targets"] if t.get("handle") != handle]
-    return len(config["targets"]) < before
+def remove_target(config, text, store=None):
+    handle = parse_handle(text)
+    stores = [_resolve_store(config, text, store)] if (store or "/products/" in (text or "")) else config["stores"]
+    removed = False
+    for st in stores:
+        before = len(st["targets"])
+        st["targets"] = [t for t in st["targets"] if t.get("handle") != handle]
+        removed |= len(st["targets"]) < before
+    return removed
 
 
-DEFAULT_TARGETS = [{'handle': 'in-ear-wired-earbuds', 'label': 'PAPER', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-1', 'label': 'FROG', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-2', 'label': 'PASTEL', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'in-ear-wired-earbuds-3', 'label': 'LAKE', 'note': 'LED IN-EAR WIRED EARBUDS', 'variants': [], 'quantity': 5}, {'handle': 'hoodie-2', 'variants': []}, {'handle': 'boxer-brief-3-pack-3', 'variants': []}, {'handle': 'domo', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-spa', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-puff', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-factory', 'variants': [], 'label': 'DOMO (S)'}, {'handle': 'domo-m-powder', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'domo-m-jet', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'domo-m-frog', 'variants': [], 'label': 'DOMO (M)'}, {'handle': 'juice-i', 'variants': [], 'label': 'JUICE'}, {'handle': 'juice-i-1', 'variants': [], 'label': 'JUICE'}, {'handle': 'juice-i-2', 'variants': [], 'label': 'JUICE'}, {'handle': 'usb-c-charging-cable', 'variants': [], 'label': 'USB-C'}, {'handle': 'lightning-charging-cable', 'variants': [], 'label': 'Lightning'}]
+def all_targets(config):
+    """[(store, target), ...] across every store."""
+    return [(st, t) for st in config["stores"] for t in st["targets"]]
 
 
 def ensure_default_config(path=DEFAULT_CONFIG):
-    """First run of the packaged app: seed config.json with default targets."""
+    """First run of the packaged app: start with an empty store list (no hard-coded shop)."""
     migrate_legacy_file(Path(path).name)
     p = Path(path)
     if p.exists():
         return False
-    save_json(p, {"store": "skylrk.com", "currency": "USD", "targets": [dict(t) for t in DEFAULT_TARGETS]})
+    save_json(p, {"version": 2, "stores": []})
     return True
+
+
+def keyword_match(product, keywords, exclude=()):
+    """上新 filter on title / vendor / type / tags (case-insensitive). Empty keywords = everything."""
+    tags = product.get("tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    hay = " ".join([str(product.get("title") or ""), str(product.get("vendor") or ""),
+                    str(product.get("product_type") or ""), " ".join(map(str, tags)),
+                    str(product.get("handle") or "")]).lower()
+    if any(x.lower() in hay for x in exclude if x):
+        return False
+    kws = [k for k in keywords if k]
+    return not kws or any(k.lower() in hay for k in kws)
+
 
 # ---------- store ----------
 
@@ -251,28 +441,31 @@ def target_variants(target, product):
 
 
 def status_rows(config):
-    """Live stock snapshot: one row per monitored variant (fetched in parallel)."""
+    """Live stock snapshot: one row per monitored variant, every store (fetched in parallel)."""
     from concurrent.futures import ThreadPoolExecutor
 
-    store = config["store"]
+    pairs = all_targets(config) if "stores" in config else [({"domain": config["store"], "currency": config.get("currency", "")}, t) for t in config["targets"]]
 
-    def _fetch(t):
+    def _fetch(pair):
+        st, t = pair
         try:
-            return t, fetch_product_json(store, t["handle"], currency=config.get("currency", "")), None
+            return st, t, fetch_product_json(st["domain"], t["handle"], currency=st.get("currency", "")), None
         except Exception as e:  # noqa: BLE001 - report per-target failure
-            return t, None, e
+            return st, t, None, e
 
     rows = []
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(_fetch, config["targets"]))
-    for target, product, err in results:
+        results = list(pool.map(_fetch, pairs))
+    for st, target, product, err in results:
+        store = st["domain"]
         handle = target["handle"]
         if err is not None or product is None:
-            rows.append({"handle": handle, "error": str(err)})
+            rows.append({"store": store, "handle": handle, "error": str(err)})
             continue
         qty = sanitize_quantity(target.get("quantity"))
         for v in target_variants(target, product):
             rows.append({
+                "store": store,
                 "handle": handle,
                 "product": product.get("title"),
                 "label": variant_label(target, v),
@@ -314,7 +507,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "1.2.0"
+APP_VERSION = "2.0.0"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 
@@ -445,7 +638,7 @@ def _send_payload(webhook_url, p):
         }
     if p.get("image"):
         embed["thumbnail"] = {"url": p["image"]}
-    return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
+    return _post_webhook(webhook_url, {"username": APP_NAME, "embeds": [embed]})
 
 
 def send_discord(webhook_url, store, product, variant, currency="", label=None, quantity=1):
@@ -699,7 +892,7 @@ def send_status_discord(webhook_url, store, lines, title="監測啟動"):
         "color": 0x3498DB,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    return _post_webhook(webhook_url, {"username": "Shopify Bot", "embeds": [embed]})
+    return _post_webhook(webhook_url, {"username": APP_NAME, "embeds": [embed]})
 
 
 # ---------- check loop ----------
@@ -754,9 +947,13 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     # Baseline the catalog silently the first time; afterwards any handle
     # not seen before triggers an 上新通知 and is auto-added to restock
     # monitoring via state["_auto_handles"].
-    attempts += 1
+    watch_new = config.get("watch_new", True)
+    keywords = config.get("keywords") or []
+    exclude = config.get("exclude_keywords") or []
+    if watch_new:
+        attempts += 1
     try:
-        catalog = fetch_catalog(store, currency=currency)
+        catalog = fetch_catalog(store, currency=currency) if watch_new else []
     except Exception as e:  # noqa: BLE001
         failures += 1
         rate_limited = rate_limited or _is_rate_limit(e)
@@ -774,14 +971,17 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             for product in catalog:
                 h = product.get("handle")
                 if h and h not in known:
+                    known.append(h)
+                    if not keyword_match(product, keywords, exclude):
+                        log(f"  -> 上新（不符關鍵字，略過）: {product.get('title')} ({h})")
+                        continue
                     log(f"  -> 上新! {product.get('title')} ({h})")
                     avail = [v for v in product.get("variants", []) if v.get("available")]
                     first_vid = avail[0].get("id") if avail else "-"
-                    log(f"NEW_EVENT {h} {first_vid} {product.get('title')}")
+                    log(f"NEW_EVENT {store} {h} {first_vid} {product.get('title')}")
                     _queue_alert(state, _new_product_payload(store, product, currency), webhook_url, telegram)
                     _event("new", handle=h, title=product.get("title"),
                            price=catalog_price_cents(product), currency=currency)
-                    known.append(h)
                     if h not in auto:
                         auto.append(h)
             # Prune handles that left the catalog so a product that is
@@ -863,7 +1063,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             if flipped:
                 qty = sanitize_quantity(target.get("quantity"))
                 log(f"    -> 補貨! {product.get('title')} / {label}")
-                log(f"RESTOCK_EVENT {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
+                log(f"RESTOCK_EVENT {store} {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
                 _queue_alert(state, _restock_payload(store, product, variant, currency, label, qty),
                              webhook_url, telegram)
                 _event("restock", handle=handle, variant_id=variant.get("id"), title=product.get("title"),
@@ -876,7 +1076,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                 if price_change_wanted(price_mode, old_price, new_price):
                     qty = sanitize_quantity(target.get("quantity"))
                     log(f"    -> 價格變動! {product.get('title')} / {label}: {fmt_price(old_price)} -> {fmt_price(new_price)}")
-                    log(f"PRICE_EVENT {handle} {variant.get('id')} {old_price} {new_price} {product.get('title')} / {label}")
+                    log(f"PRICE_EVENT {store} {handle} {variant.get('id')} {old_price} {new_price} {product.get('title')} / {label}")
                     _queue_alert(state, _price_payload(store, product, variant, old_price, currency, label, qty),
                                  webhook_url, telegram)
             state[key] = {"available": available, "price": variant.get("price"),
@@ -922,12 +1122,77 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     return state
 
 
+# ---------- multi-store round ----------
+
+def migrate_state(state, config):
+    """v1 state (one store's keys at top level) -> {"_version": 2, "_stores": {id: bucket}}."""
+    state = state if isinstance(state, dict) else {}
+    if isinstance(state.get("_stores"), dict):
+        return state
+    legacy = {k: v for k, v in state.items()}
+    new = {"_version": 2, "_stores": {}}
+    if legacy and config["stores"]:
+        # v1 only ever had one store: hand its state to the first (migrated) store.
+        new["_stores"][config["stores"][0]["id"]] = legacy
+    return new
+
+
+def _cooldown_seconds(streak):
+    return min(600, 60 * (2 ** max(0, streak - 1)))
+
+
+def check_all(config, state, webhook_url, log=print, telegram=None, event_log=None):
+    """One round over every store. Each store keeps its own state bucket
+    (variants, catalog baseline, pending alerts, 429 health), so stores
+    never collide on handles and one store being rate limited only pauses
+    that store."""
+    state = migrate_state(state, config)
+    buckets = state["_stores"]
+    now_ts = time.time()
+    for st in config["stores"]:
+        bucket = buckets.setdefault(st["id"], {})
+        h = bucket.get("_health") if isinstance(bucket.get("_health"), dict) else {}
+        until = h.get("cooldown_until", 0)
+        if isinstance(until, (int, float)) and until > now_ts:
+            log(f"[{st['domain']}] 限流冷卻中，{int(until - now_ts)} 秒後再檢查")
+            _flush_pending(bucket, webhook_url, log, telegram)  # alerts still go out
+            continue
+        try:
+            check_once(store_view(st), bucket, webhook_url, log=log, telegram=telegram, event_log=event_log)
+        except Exception as e:  # noqa: BLE001 - one broken store must not stop the others
+            log(f"  ! {st['domain']}: 檢查失敗 {e}")
+            continue
+        h = bucket.get("_health") or {}
+        if h.get("rate_limited"):
+            h["cooldown_until"] = now_ts + _cooldown_seconds(int(h.get("rate_limit_streak", 1)))
+        else:
+            h.pop("cooldown_until", None)
+    # Forget stores that were removed from the config.
+    ids = {st["id"] for st in config["stores"]}
+    for sid in [k for k in buckets if k not in ids]:
+        del buckets[sid]
+    state["_health"] = aggregate_health(state)
+    return state
+
+
+def aggregate_health(state):
+    """Summary across stores for the UIs. rate_limit_streak is the *minimum*,
+    so the global interval only stretches when every store is limited."""
+    hs = [(sid, b.get("_health") or {}) for sid, b in (state.get("_stores") or {}).items()
+          if isinstance(b, dict)]
+    limited = [sid for sid, h in hs if h.get("rate_limited")]
+    failing = [sid for sid, h in hs if h.get("fail_streak")]
+    streaks = [int(h.get("rate_limit_streak", 0)) for _, h in hs]
+    return {"rate_limited": bool(limited), "limited_stores": limited, "failing_stores": failing,
+            "rate_limit_streak": min(streaks) if streaks and len(limited) == len(hs) else 0,
+            "fail_streak": max([int(h.get("fail_streak", 0)) for _, h in hs] or [0])}
+
+
 def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print, event_log=DEFAULT_EVENT_LOG):
     migrate_legacy_file(Path(state_path).name)
     config = load_config(config_path)
     state = load_json(state_path, {})
     webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    state = check_once(config, state, webhook_url, log=log, telegram=telegram_from_env(),
-                       event_log=event_log)
+    state = check_all(config, state, webhook_url, log=log, telegram=telegram_from_env(), event_log=event_log)
     save_json(state_path, state)
     return state

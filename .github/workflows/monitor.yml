@@ -1,4 +1,4 @@
-name: SKYLRK restock monitor
+name: Restock Radar monitor
 
 on:
   schedule:
@@ -12,7 +12,7 @@ permissions:
   contents: write   # needed to commit state.json back (dedupe alerts)
 
 concurrency:
-  group: skylrk-monitor
+  group: skylrk-monitor  # unchanged so in-flight runs keep serialising
   cancel-in-progress: false
 
 jobs:
