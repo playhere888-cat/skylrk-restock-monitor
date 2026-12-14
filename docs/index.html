@@ -358,7 +358,8 @@ async function load() {
   loading = true;
   const list = document.getElementById("list");
   try {
-    let [config, state] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json")]);
+    let [config, state, relay] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json"),
+      getJSON(RAW + "relay.json").catch(() => ({}))]);
     const gh = new Map();
     for (const st of (Array.isArray(config.stores) ? config.stores : [])) {
       if (hostKey(st.domain) === hostKey(STORE)) continue;
@@ -366,6 +367,16 @@ async function load() {
       const items = catToItems(bk._catalog);
       gh.set(hostKey(st.domain), { domain: st.domain, currency: st.currency || "", items, cat: new Map((bk._catalog || []).map(p => [p.h, p])),
         checked: bk._last_check ? new Date(bk._last_check * 1000) : null, error: (bk._health || {}).last_error || "", web: st.alert_new === false });
+    }
+    // What the desktop app read from home (shops that block GitHub) — used when it is newer.
+    for (const [dom, r] of Object.entries(relay?.stores || {})) {
+      const k = hostKey(dom);
+      if (k === hostKey(STORE) || !Array.isArray(r.catalog) || !r.catalog.length) continue;
+      const checked = r.checked ? new Date(r.checked) : (relay.updated ? new Date(relay.updated) : null);
+      const cur = gh.get(k);
+      if (cur && cur.items.length && cur.checked && checked && cur.checked >= checked) continue;
+      gh.set(k, { domain: dom, currency: r.currency || "", items: catToItems(r.catalog), cat: new Map(r.catalog.map(p => [p.h, p])),
+                  checked, error: "", web: false, src: "desktop" });
     }
     ghStores = gh;
     ghBlocked = {};
@@ -475,6 +486,7 @@ function tileBuy(host, it) {
 
 function extBlockedNote(host) {
   const g = ghStore(host), sent = ghReq[hostKey(host)], bl = ghBlock(host);
+  if (g && g.items.length) return "同步的商品清單裡還沒有這件";
   if (bl) return blockedText(bl);
   if (g && g.error) return "這家店連 GitHub 也擋，請開商品頁或複製網址到桌面程式監測";
   if (g) return g.items.length ? "GitHub 監測的商品清單裡還沒有這件" : "已交給 GitHub 監測，等第一次讀取（重新整理看看）";
@@ -515,12 +527,16 @@ function renderBrowse(list, terms) {
     return;
   }
   const sorts = [["default", "預設"], ["instock", "有貨優先"], ["new", "最新"], ["low", "價格低→高"], ["high", "價格高→低"]];
-  const items = b.items.filter(it => !terms.length || terms.some(q => it.title.toLowerCase().includes(q)));
-  const ghNote = b.gh ? `<p class="note">這家店擋網頁直接讀取，以下是 GitHub 監測讀到的整間店商品${b.gh.checked ? `（${b.gh.checked.toLocaleString("zh-TW", { hour12: false })} 更新）` : ""}，結帳前以商店頁為準。</p>` : "";
+  const matched = b.items.filter(it => !terms.length || terms.some(q => it.title.toLowerCase().includes(q)));
+  const soldOut = it => it.total > 0 && !it.inCount && !it.soon;   // 售完（即將發售的不算）
+  const nSold = matched.filter(soldOut).length;
+  const items = b.showSold ? matched : matched.filter(it => !soldOut(it));
+  const ghNote = b.gh ? `<p class="note">這家店擋網頁直接讀取，以下是${b.gh.src === "desktop" ? "桌面程式同步" : " GitHub 監測讀到"}的整間店商品${b.gh.checked ? `（${b.gh.checked.toLocaleString("zh-TW", { hour12: false })} 更新）` : ""}，結帳前以商店頁為準。</p>` : "";
   const by = { instock: (x, y) => (y.inCount > 0) - (x.inCount > 0), new: (x, y) => String(y.pub || "").localeCompare(String(x.pub || "")),
                low: (x, y) => x.price - y.price, high: (x, y) => (isFinite(y.price) ? y.price : -1) - (isFinite(x.price) ? x.price : -1) }[b.sort];
   if (by) items.sort(by);
-  list.innerHTML = head + ghNote + `<div class="sortbar">${sorts.map(([k, t]) => `<button type="button" data-sort="${k}" class="${(b.sort || "default") === k ? "on" : ""}">${t}</button>`).join("")}</div>` +
+  list.innerHTML = head + ghNote + `<div class="sortbar">${sorts.map(([k, t]) => `<button type="button" data-sort="${k}" class="${(b.sort || "default") === k ? "on" : ""}">${t}</button>`).join("")}${
+    nSold ? `<button type="button" data-showsold class="${b.showSold ? "on" : ""}">${b.showSold ? "隱藏" : "顯示"}售完（${nSold}）</button>` : ""}</div>` +
     (items.length ? `<div class="grid">` + items.map(it => {
       const key = b.host === STORE ? it.handle : extKey(b.host, it.handle);
       const on = quick.includes(key) || (b.host === STORE && (lastData || []).some(c => c.handle === it.handle && !c.quick));
@@ -535,7 +551,7 @@ function renderBrowse(list, terms) {
           <button type="button" class="star${on ? " on" : ""}" data-addkey="${esc(key)}" aria-label="${on ? "已在快選" : "加入快選"}" title="${on ? "已在快選" : "加入快選"}">${on ? "★" : "☆"}</button></div>
         <div class="t"><a href="${url}">${esc(it.title)}</a><div>${isFinite(it.price) ? fmtPrice(it.price) : ""}</div></div>
         ${tileBuy(b.host, it)}</div>`;
-    }).join("") + `</div>` : `<p class="note">沒有符合的商品。</p>`);
+    }).join("") + `</div>` : `<p class="note">${nSold && !b.showSold ? "有貨的都賣完了，可按上面「顯示售完」查看。" : "沒有符合的商品。"}</p>`);
 }
 
 function render() {
@@ -614,6 +630,7 @@ document.getElementById("sites").addEventListener("click", e => {
 document.getElementById("list").addEventListener("click", e => {
   const add = e.target.closest("[data-quick]");
   if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
+  if (e.target.closest("[data-showsold]") && browse) { browse.showSold = !browse.showSold; render(); return; }
   const sb = e.target.closest("[data-sort]");
   if (sb && browse) { browse.sort = sb.dataset.sort; render(); return; }
   const gw = e.target.closest("[data-ghwatch]");

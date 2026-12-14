@@ -1,4 +1,5 @@
 import copy
+import base64
 import json
 import urllib.parse
 import sys
@@ -728,6 +729,105 @@ class PrefillProfileTests(unittest.TestCase):
         url = core.checkout_url("shop.foo.com.tw", [(1, 2)], dict(self.PROF, mode="email"))
         self.assertEqual(self._q(url), {"checkout[email]": "a@b.com"})
         self.assertTrue(url.startswith("https://shop.foo.com.tw/cart/1:2?checkout&"))
+
+
+class SitemapAndRelayTests(unittest.TestCase):
+    INDEX = "<sitemapindex><sitemap><loc>https://s.com/sitemap_products_1.xml?from=1&amp;to=9</loc></sitemap></sitemapindex>"
+    PRODUCTS = ("<urlset><url><loc>https://s.com/</loc></url>"
+                "<url><loc>https://s.com/products/old</loc><lastmod>2026-01-01</lastmod></url>"
+                "<url><loc>https://s.com/products/new-tee</loc><lastmod>2026-12-01</lastmod></url>"
+                "<url><loc>https://s.com/products/mid</loc><lastmod>2026-06-01</lastmod></url></urlset>")
+
+    def setUp(self):
+        core.SITEMAP_CACHE.clear()
+        self.texts = []
+        self.jsons = []
+
+    def _text(self, url):
+        self.texts.append(url)
+        return self.INDEX if url.endswith("sitemap.xml") else self.PRODUCTS
+
+    def _json(self, url):
+        self.jsons.append(url)
+        h = url.split("/products/")[1].split(".js")[0]
+        return {"id": 1, "handle": h, "title": h.upper(), "images": ["//cdn.shopify.com/x.jpg"],
+                "variants": [{"id": 9, "title": "M", "available": h == "mid", "price": 4500}]}
+
+    def test_new_product_image_from_products_json(self):
+        p = core._new_product_payload("s.com", {"handle": "a", "images": [{"src": "//cdn/a.jpg"}], "variants": []})
+        self.assertEqual(p["image"], "https:" + "//cdn/a.jpg")
+        self.assertIsNone(core.product_image({"images": [{}]}))
+
+    def test_sitemap_catalog_newest_first_with_budget_and_cache(self):
+        t = [1000.0]
+        cat = core.fetch_catalog_via_sitemap("s.com", max_fetch=2, fetch_text=self._text, fetch_json=self._json, clock=lambda: t[0])
+        self.assertEqual([p["handle"] for p in cat], ["new-tee", "mid", "old"])
+        self.assertTrue(cat[2]["_stub"], "over budget -> stub, not dropped")
+        self.assertEqual(cat[1]["variants"][0], {"id": 9, "title": "M", "available": True, "price": "45.00"})
+        self.assertEqual(cat[0]["images"], [{"src": "//cdn.shopify.com/x.jpg"}])
+        self.assertIn("sitemap_products_1.xml?from=1&to=9", self.texts[1], "entities decoded")
+        self.jsons.clear()
+        cat = core.fetch_catalog_via_sitemap("s.com", max_fetch=2, fetch_text=self._text, fetch_json=self._json, clock=lambda: t[0])
+        self.assertEqual(len(self.jsons), 1, "only the stub is read; cached ones are reused")
+        self.assertFalse(any(p.get("_stub") for p in cat))
+
+    def test_fetch_catalog_falls_back_only_when_blocked(self):
+        orig = (core._fetch_products_json, core.fetch_catalog_via_sitemap)
+        def blocked(code):
+            def f(*a, **k):
+                raise urllib.error.HTTPError("u", code, "x", {}, None)
+            return f
+        try:
+            core.fetch_catalog_via_sitemap = lambda store, **k: [{"handle": "a"}]
+            core._fetch_products_json = blocked(403)
+            self.assertEqual(core.fetch_catalog("s.com"), [{"handle": "a"}])
+            core._fetch_products_json = blocked(404)
+            with self.assertRaises(urllib.error.HTTPError):
+                core.fetch_catalog("s.com")
+            core._fetch_products_json = blocked(403)
+            core.fetch_catalog_via_sitemap = lambda store, **k: []
+            with self.assertRaises(urllib.error.HTTPError):
+                core.fetch_catalog("s.com")
+        finally:
+            core._fetch_products_json, core.fetch_catalog_via_sitemap = orig
+
+    def test_stubs_do_not_show_but_do_not_look_new(self):
+        state = {}
+        core.catalog_snapshot([{"handle": "a", "variants": []}, {"handle": "b", "_stub": True}], state, "2026-12-01T00:00:00+00:00")
+        self.assertEqual([e["h"] for e in state["_catalog"]], ["a"])
+        self.assertEqual(state["_seen_at"]["b"], "baseline")
+        core.catalog_snapshot([{"handle": "a", "variants": []}, {"handle": "b", "title": "B", "variants": []}], state, "2026-12-05T00:00:00+00:00")
+        self.assertNotIn("soon", state["_catalog"][1], "b was in the first list: not new")
+
+    def test_relay_sync(self):
+        cfg = core.migrate_config({"version": 2, "stores": [{"id": "skylrk", "domain": "skylrk.com"}, {"id": "hm", "domain": "humanmade.jp", "currency": "JPY"}]})
+        state = {"_stores": {"skylrk": {"_catalog": [{"h": "x"}]}, "hm": {"_catalog": [{"h": "tee"}], "_last_check": 0}}}
+        calls = []
+
+        class Resp:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps(self.body).encode()
+
+        def opener(req, timeout=0):
+            calls.append((req.get_method(), req.full_url, req.headers.get("Authorization"), req.data))
+            if req.get_method() == "GET":
+                return Resp({"sha": "abc"})
+            return Resp({})
+        tok = "github_pat_" + "a" * 30
+        digest, msg = core.relay_sync(cfg, state, tok, opener=opener)
+        self.assertIn("1 家", msg)
+        put = json.loads(calls[1][3])
+        self.assertEqual(put["sha"], "abc")
+        body = json.loads(base64.b64decode(put["content"]))
+        self.assertEqual(list(body["stores"]), ["humanmade.jp"], "skylrk is read by GitHub itself")
+        self.assertEqual(calls[0][2], "Bearer " + tok)
+        calls.clear()
+        self.assertEqual(core.relay_sync(cfg, state, tok, last_digest=digest, opener=opener)[1], "沒有變化，略過同步。")
+        self.assertEqual(calls, [])
+        with self.assertRaises(ValueError):
+            core.relay_sync(cfg, state, "nope", opener=opener)
 
 
 class WebWatchTests(unittest.TestCase):

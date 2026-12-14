@@ -10,6 +10,9 @@ from sold out to available, a new product is listed, or a price drops.
 No third-party packages.
 """
 
+import base64
+import hashlib
+import html
 import json
 import os
 import random
@@ -429,8 +432,110 @@ def fmt_price(cents):
     return f"{(cents or 0) / 100:,.2f}"
 
 
-def fetch_catalog(store, max_pages=5, currency=""):
-    """All products in the store's public catalog (/products.json)."""
+def fetch_catalog(store, max_pages=5, currency="", fallback=True):
+    """All products in the store's public catalog (/products.json). When the
+    shop blocks that list (401/403/430) but publishes its sitemap (the feed it
+    offers search engines), the catalog is rebuilt from the sitemap instead."""
+    try:
+        return _fetch_products_json(store, max_pages, currency)
+    except urllib.error.HTTPError as e:
+        if not fallback or e.code not in (401, 403, 430):
+            raise
+        try:
+            products = fetch_catalog_via_sitemap(store, currency=currency)
+        except Exception:  # noqa: BLE001 - report the original block
+            raise e from None
+        if not products:
+            raise
+        return products
+
+
+def _fetch_text(url, retries=2):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/xml,text/xml,*/*"})
+    last = None
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code != 429 and e.code < 500:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            last = e
+        if attempt < retries - 1:
+            time.sleep(3 + random.uniform(0, 2))
+    raise last
+
+
+def _js_to_catalog(p):
+    """/products/<handle>.js (prices in cents) -> the /products.json shape."""
+    def price(v):
+        try:
+            return f"{int(v) / 100:.2f}"
+        except (TypeError, ValueError):
+            return "0"
+    imgs = [x if isinstance(x, str) else (x or {}).get("src", "") for x in (p.get("images") or [])]
+    return {"id": p.get("id"), "handle": p.get("handle"), "title": p.get("title") or p.get("handle"),
+            "tags": p.get("tags") or [], "published_at": p.get("published_at") or p.get("created_at") or "",
+            "images": [{"src": x} for x in imgs if x],
+            "variants": [{"id": v.get("id"), "title": v.get("title") or "", "available": bool(v.get("available")),
+                          "price": price(v.get("price"))} for v in (p.get("variants") or [])]}
+
+
+SITEMAP_CACHE = {}  # store -> {handle: (lastmod, product, fetched_at)}: few requests per round
+
+
+def fetch_catalog_via_sitemap(store, currency="", max_fetch=25, ttl=1800,
+                              fetch_text=None, fetch_json=None, clock=time.time):
+    """Rebuild the catalog from the shop's public sitemap: handles (newest
+    first) from sitemap_products_*.xml, details from /products/<h>.js. Only
+    `max_fetch` product pages are read per call; the rest come from the cache
+    (re-read when the sitemap says they changed, or after `ttl` seconds) or
+    are listed as handle-only stubs ("_stub": True) so new-product detection
+    never mistakes a not-yet-read product for a new one."""
+    fetch_text = fetch_text or _fetch_text
+    fetch_json = fetch_json or (lambda u: _fetch_json(u, retries=1))
+    index = fetch_text(f"https://{store}/sitemap.xml")
+    maps = [html.unescape(u.strip()) for u in re.findall(r"<loc>\s*([^<]+?)\s*</loc>", index)
+            if "sitemap_products" in u][:4]
+    entries = []
+    for m in maps:
+        xml = fetch_text(m)
+        for block in re.findall(r"<url>(.*?)</url>", xml, re.S):
+            loc = re.search(r"<loc>\s*([^<]+?)\s*</loc>", block)
+            h = re.search(r"/products/([^/?#<\s]+)", loc.group(1)) if loc else None
+            if not h:
+                continue
+            lm = re.search(r"<lastmod>\s*([^<]+?)\s*</lastmod>", block)
+            entries.append((urllib.parse.unquote(h.group(1)), lm.group(1) if lm else ""))
+    if not entries:
+        return []
+    seen, uniq = set(), []
+    for h, lm in sorted(entries, key=lambda e: e[1], reverse=True):
+        if h not in seen:
+            seen.add(h)
+            uniq.append((h, lm))
+    cache = SITEMAP_CACHE.setdefault(store, {})
+    now, fetched, out = clock(), 0, []
+    suffix = f"?currency={currency}" if currency else ""
+    for h, lm in uniq[:1250]:
+        hit = cache.get(h)
+        fresh = hit and hit[0] == lm and now - hit[2] < ttl
+        if not fresh and fetched < max_fetch:
+            fetched += 1
+            try:
+                prod = _js_to_catalog(fetch_json(f"https://{store}/products/{urllib.parse.quote(h)}.js{suffix}"))
+                cache[h] = hit = (lm, prod, now)
+            except Exception:  # noqa: BLE001 - one unreadable product page
+                pass
+        out.append(hit[1] if hit else {"handle": h, "title": h, "variants": [], "_stub": True})
+    for h in [k for k in cache if k not in seen]:
+        del cache[h]
+    return out
+
+
+def _fetch_products_json(store, max_pages=5, currency=""):
     products = []
     for page in range(1, max_pages + 1):
         url = f"https://{store}/products.json?limit=250&page={page}"
@@ -479,7 +584,7 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
     if not isinstance(seen, dict):  # first snapshot: everything listed now is the baseline
         seen = {p.get("handle"): "baseline" for p in catalog if p.get("handle")}
     snap = []
-    for p in catalog[:limit]:
+    for p in [p for p in catalog if not p.get("_stub")][:limit]:
         h = p.get("handle")
         if not h:
             continue
@@ -505,7 +610,7 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
         if not avail and (upcoming_hint(p) or (recent and h not in ever)):
             entry["soon"] = True
         snap.append(entry)
-    handles = {e["h"] for e in snap}
+    handles = {e["h"] for e in snap} | {p.get("handle") for p in catalog if p.get("_stub") and p.get("handle")}
     state["_ever_avail"] = sorted(ever & handles)
     state["_seen_at"] = {h: v for h, v in seen.items() if h in handles}
     state["_catalog"] = snap
@@ -597,7 +702,11 @@ def _post_webhook(webhook_url, payload):
 
 def product_image(product):
     img = product.get("featured_image") or ((product.get("images") or [None])[0])
-    if img and img.startswith("//"):
+    if isinstance(img, dict):  # /products.json lists images as {"src": ...}
+        img = img.get("src")
+    if not isinstance(img, str):
+        return None
+    if img.startswith("//"):
         img = "https:" + img
     return img
 
@@ -1668,3 +1777,80 @@ def web_watch_finish(config, state, domain):
         msg += "（已自動從監測清單移除）"
     state["_web_blocked"] = blocked
     return msg
+
+
+# ----- 桌面程式同步到網頁版 -----
+# Shops that block GitHub's servers usually still answer a home connection.
+# The desktop app can upload what it read (catalog snapshots) to relay.json in
+# the repo; the web page merges it with what the GitHub monitor reads.
+RELAY_REPO = "playhere888-cat/skylrk-restock-monitor"
+RELAY_PATH = "relay.json"
+
+
+def relay_payload(config, state, skip_domains=("skylrk.com",)):
+    """{"v": 1, "stores": {domain: {"currency", "checked", "catalog"}}} for the
+    stores the desktop app has a catalog for (GitHub already reads skylrk)."""
+    out = {}
+    buckets = (state or {}).get("_stores") or {}
+    for st in config.get("stores", []):
+        if st["domain"] in skip_domains:
+            continue
+        b = buckets.get(st["id"]) or {}
+        if not b.get("_catalog"):
+            continue
+        checked = b.get("_last_check")
+        out[st["domain"]] = {"currency": st.get("currency", ""), "catalog": b["_catalog"],
+                             "checked": datetime.fromtimestamp(checked, timezone.utc).isoformat(timespec="seconds")
+                             if isinstance(checked, (int, float)) else ""}
+    return {"v": 1, "stores": out}
+
+
+def _relay_digest(payload):
+    """Hash of what matters (not the check times), to skip uploads that change nothing."""
+    core_part = {d: s["catalog"] for d, s in payload.get("stores", {}).items()}
+    return hashlib.sha256(json.dumps(core_part, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _github_api(method, url, token, body=None, opener=None):
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode("utf-8") if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                          "User-Agent": USER_AGENT, "X-GitHub-Api-Version": "2022-11-28",
+                                          **({"Content-Type": "application/json"} if body is not None else {})})
+    with (opener or urllib.request.urlopen)(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def relay_sync(config, state, token, repo=RELAY_REPO, last_digest=None, opener=None):
+    """Upload relay.json when its content changed. Returns (digest, message).
+    Raises ValueError with a readable message on a bad token / repo."""
+    token = (token or "").strip()
+    if not re.fullmatch(r"(github_pat_|ghp_)[A-Za-z0-9_]{20,}", token):
+        raise ValueError("GitHub 存取權杖格式不對（應該是 github_pat_… 或 ghp_… 開頭）。")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
+        raise ValueError(f"專案名稱不對：{repo!r}（例：{RELAY_REPO}）")
+    payload = relay_payload(config, state)
+    digest = _relay_digest(payload)
+    if digest == last_digest:
+        return digest, "沒有變化，略過同步。"
+    payload["updated"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    url = f"https://api.github.com/repos/{repo}/contents/{RELAY_PATH}"
+    sha = None
+    try:
+        sha = _github_api("GET", url + "?ref=main", token, opener=opener).get("sha")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ValueError("GitHub 拒絕這個權杖：請確認它對這個專案有「Contents：讀寫」權限，而且沒有過期。") from None
+        if e.code != 404:
+            raise
+    body = {"message": f"Desktop sync: {len(payload['stores'])} store(s)", "branch": "main",
+            "content": base64.b64encode(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii")}
+    if sha:
+        body["sha"] = sha
+    try:
+        _github_api("PUT", url, token, body, opener=opener)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403, 404):
+            raise ValueError("GitHub 拒絕寫入：權杖要對這個專案有「Contents：讀寫」權限。") from None
+        raise
+    n = len(payload["stores"])
+    return digest, (f"已同步 {n} 家商店到網頁版。" if n else "已同步（目前沒有其他商店的商品清單）。")

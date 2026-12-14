@@ -97,6 +97,13 @@ Shopify 商店公開商品 JSON：`https://<商店>/products/<handle>.js`（每�
 
 https://playhere888-cat.github.io/skylrk-restock-monitor/ （目前顯示 SKYLRK 商店的即時庫存）
 
+店家擋網頁直接讀取時，資料改從這兩個地方來：
+
+- **交給 GitHub 監測**：網頁上的按鈕會開一則 `watch: 網域` 的 issue，`web-watch.yml` 把店加進 `config.json`（只讀商品清單、不發上新通知）並回覆結果；讀不到的店會自動移除並記在 `state.json` 的 `_web_blocked`。
+- **桌面程式同步**：桌面版「設定 → 通知 → 同步到網頁版」填一個只給這個專案 Contents 讀寫權限的 GitHub 權杖，每 10 分鐘（有變化才）把電腦讀到的商品清單寫進 `relay.json`。擋機房網路的店（例：humanmade.jp）通常從家裡的網路讀得到。
+
+店家只擋商品清單（`/products.json`）時，會改讀它公開給搜尋引擎的 sitemap，再逐一讀商品頁（每輪最多 25 頁，其餘用快取）。不偽裝瀏覽器、不換 IP、不解驗證碼。
+
 ## 檔案
 
 - `skylrk_monitor/core.py` — 核心：多商店設定與遷移、抓取、比對、Discord / Telegram 通知、限流、紀錄
@@ -108,8 +115,9 @@ https://playhere888-cat.github.io/skylrk-restock-monitor/ （目前顯示 SKYLRK
 
 ## 發版
 
-1. Actions → 「Build desktop app」重新打包（下載連結不變）。
-2. 新版上傳後，再把 `version.json` 改成新版號，已安裝的使用者會收到更新提醒。
+1. 改 `skylrk_monitor/core.py` 的 `APP_VERSION` 和 `packaging/release.json`（版號與更新說明）。
+2. Actions → 「Build desktop app」重新打包（下載連結不變）。Mac 機器排不到時，每 3 小時會自動重試，只重做比程式舊的檔案。
+3. 三個平台都更新後，workflow 會自動把 `version.json` 改成新版號，已安裝的使用者才會收到更新提醒。
 
 ## 注意
 

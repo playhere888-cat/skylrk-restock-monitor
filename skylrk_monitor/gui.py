@@ -512,6 +512,7 @@ class MonitorApp:
                                        telegram=self.telegram(), event_log=core.DEFAULT_EVENT_LOG,
                                        honor_intervals=not in_drop)
                 core.save_json(self.state_path, state)
+                self._maybe_relay(config, state)
                 backoff = core.backoff_factor(state)
                 self.events.put(("health", dict(state.get("_health") or {}, backoff=backoff)))
             except Exception as e:  # noqa: BLE001
@@ -548,6 +549,31 @@ class MonitorApp:
             base = core.drop_schedule(self.settings.get("drop"))["fast"] if active else self._interval
             self._wake.clear()
             self._wake.wait(base * backoff)
+
+    RELAY_EVERY = 600  # seconds between uploads to the web page (only when something changed)
+
+    def _maybe_relay(self, config, state, force=False):
+        """Upload what this computer read to the web page (同步到網頁版). Runs in
+        the worker thread; reports only the first result and changes of outcome."""
+        if not (self.settings.get("relay_on") and self.settings.get("relay_token")) and not force:
+            return None
+        now = time.time()
+        if not force and now - getattr(self, "_relay_at", 0) < self.RELAY_EVERY:
+            return None
+        self._relay_at = now
+        try:
+            self._relay_digest, msg = core.relay_sync(
+                config, state, self.settings.get("relay_token", ""),
+                self.settings.get("relay_repo") or core.RELAY_REPO,
+                last_digest=None if force else getattr(self, "_relay_digest", None))
+            ok = True
+        except Exception as e:  # noqa: BLE001 - never stop monitoring over a sync problem
+            msg, ok = f"同步到網頁版失敗：{e}", False
+        if force or ok != getattr(self, "_relay_ok", None):
+            self._relay_ok = ok
+            self.events.put(("call", lambda: self.add_card("同步到網頁版" if ok else "同步到網頁版失敗", msg,
+                                                            kind="info" if ok else "warn")))
+        return ok, msg
 
     def _drain_events(self):
         if self.thread is not None and not self.thread.is_alive():
@@ -1372,6 +1398,46 @@ class MonitorApp:
             save_prod_opts()
             save_store_opts(quiet=True)
             win.destroy()
+
+        # -- sync what this computer reads to the web page --
+        lbl(ntab, "同步到網頁版（擋 GitHub 的店，用這台電腦讀到的資料顯示在手機網頁）").pack(fill="x", padx=12, pady=(16, 2))
+        relay_on = tk.BooleanVar(value=bool(self.settings.get("relay_on")))
+        tk.Checkbutton(ntab, text="每 10 分鐘把商品清單同步到網頁版（有變化才上傳）", variable=relay_on, bg=BG,
+                       activebackground=BG, highlightthickness=0, bd=0).pack(anchor="w", padx=12)
+        lbl(ntab, "GitHub 存取權杖（只給這個專案「Contents：讀寫」權限；只存在本機）").pack(fill="x", padx=12, pady=(6, 2))
+        relay_token = tk.StringVar(value=self.settings.get("relay_token", ""))
+        tk.Entry(ntab, textvariable=relay_token, show="•").pack(fill="x", padx=12)
+        relay_repo = tk.StringVar(value=self.settings.get("relay_repo") or core.RELAY_REPO)
+        rrow = tk.Frame(ntab, bg=BG)
+        rrow.pack(fill="x", padx=12, pady=(6, 0))
+        tk.Label(rrow, text="專案", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(rrow, textvariable=relay_repo, width=36).pack(side="left", padx=6)
+
+        def save_relay():
+            self.settings["relay_on"] = bool(relay_on.get())
+            self.settings["relay_token"] = relay_token.get().strip()
+            self.settings["relay_repo"] = relay_repo.get().strip() or core.RELAY_REPO
+            save_settings(self.settings)
+
+        def test_relay():
+            save_relay()
+
+            def run():
+                config = core.load_config(self.config_path)
+                state = core.load_json(self.state_path, {})
+                self._maybe_relay(config, state, force=True)
+            threading.Thread(target=run, daemon=True).start()
+
+        _btn(rrow, "立即同步", test_relay).pack(side="left", padx=6)
+        tk.Label(ntab, text="權杖：GitHub → Settings → Developer settings → Fine-grained tokens → 只選這個專案，"
+                 "Repository permissions 的 Contents 設為 Read and write。",
+                 bg=BG, fg=MUTED, font=(SANS, 9), wraplength=560, justify="left", anchor="w").pack(fill="x", padx=12, pady=(4, 0))
+
+        _orig_save = do_save
+
+        def do_save():  # noqa: F811 - also keep the sync settings
+            save_relay()
+            _orig_save()
 
         _btn(ntab, "儲存通知設定", do_save, primary=True).pack(pady=18)
         win.protocol("WM_DELETE_WINDOW", lambda: (save_prod_opts(), save_store_opts(quiet=True), win.destroy()))
