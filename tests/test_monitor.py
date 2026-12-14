@@ -785,6 +785,24 @@ class WebWatchTests(unittest.TestCase):
         self.assertIn("擋住", core.web_watch_report(cfg, blocked, "kith.com"))
         ok = {"_stores": {sid: {"_catalog": [{"h": "a"}, {"h": "b", "soon": True}]}}}
         self.assertIn("2 件商品", core.web_watch_report(cfg, ok, "kith.com"))
+        nf = {"_stores": {sid: {"_health": {"last_error": "catalog: HTTP Error 404: Not Found"}}}}
+        self.assertIn("不是 Shopify", core.web_watch_report(cfg, nf, "kith.com"))
+
+    def test_finish_removes_unreadable_shop_and_remembers_it(self):
+        cfg = self._cfg()
+        core.web_watch_request(cfg, "watch: kith.com")
+        sid = core.get_store(cfg, "kith.com")["id"]
+        state = {"_stores": {sid: {"_health": {"last_error": "catalog: HTTP Error 403: Forbidden"}}}}
+        self.assertIn("移除", core.web_watch_finish(cfg, state, "kith.com"))
+        self.assertIsNone(core.get_store(cfg, "kith.com"))
+        self.assertNotIn(sid, state["_stores"])
+        self.assertFalse(state["_web_blocked"]["kith.com"]["not_shopify"])
+        # a later successful request clears the record
+        core.web_watch_request(cfg, "watch: kith.com")
+        state["_stores"][sid] = {"_catalog": [{"h": "a"}]}
+        core.web_watch_finish(cfg, state, "kith.com")
+        self.assertEqual(state["_web_blocked"], {})
+        self.assertIsNotNone(core.get_store(cfg, "kith.com"))
 
 
 class EncodingTests(unittest.TestCase):

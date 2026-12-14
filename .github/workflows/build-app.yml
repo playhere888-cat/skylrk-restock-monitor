@@ -1,18 +1,69 @@
 name: Build desktop app
 
+# Builds RestockRadar for Windows, macOS (Apple silicon) and macOS (Intel)
+# and uploads them to the desktop-v1 release (asset names stay
+# ShopifyMonitor-*.zip so existing download links keep working).
+#
+# GitHub's macOS runners are sometimes out of capacity: the job then sits in
+# the queue and is cancelled without ever starting (not a code error). The
+# schedule below retries every 3 hours, rebuilding only the downloads that
+# are older than the latest app code (nothing to do = a 10-second check), so
+# a missed Mac build catches up by itself. Once all three are current,
+# version.json is bumped to packaging/release.json so installed apps are
+# offered the update.
+
 on:
-  workflow_dispatch:
+  workflow_dispatch: {}
+  schedule:
+    - cron: "17 */3 * * *"
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-desktop-app
+  cancel-in-progress: false
+
+env:
+  ASSETS: "windows-latest=ShopifyMonitor-Windows.zip macos-latest=ShopifyMonitor-macOS.zip macos-15-intel=ShopifyMonitor-macOS-Intel.zip"
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      any: ${{ steps.p.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=$(git log -1 --format=%ct -- app.py skylrk_monitor pyproject.toml)
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/desktop-v1" --jq '.assets[]|.name+" "+.updated_at' 2>/dev/null || true)
+          todo=()
+          for pair in $ASSETS; do
+            os=${pair%%=*}; name=${pair#*=}
+            at=$(echo "$assets" | awk -v n="$name" '$1==n{print $2}')
+            t=$([ -n "$at" ] && date -u -d "$at" +%s || echo 0)
+            if [ "$EVENT" = "workflow_dispatch" ] || [ "$t" -lt "$code" ]; then todo+=("\"$os\""); fi
+            echo "$name: uploaded ${at:-never}, code $(date -u -d @$code +%FT%TZ)"
+          done
+          echo "matrix={\"os\":[$(IFS=,; echo "${todo[*]}")]}" >> "$GITHUB_OUTPUT"
+          echo "any=$([ ${#todo[@]} -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "to build: ${todo[*]:-nothing}"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, macos-15-intel]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,17 +83,52 @@ jobs:
       - name: Publish to GitHub Release (shareable download links)
         env:
           GH_TOKEN: ${{ github.token }}
+          OS: ${{ matrix.os }}
         shell: bash
         run: |
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            ASSET="$PWD/ShopifyMonitor-Windows.zip"
-            (cd dist && zip -r "$ASSET" . 2>/dev/null) || powershell -Command "Compress-Archive -Path dist/* -DestinationPath ShopifyMonitor-Windows.zip -Force"
-          elif [ "${{ matrix.os }}" = "macos-15-intel" ]; then
-            ASSET="$PWD/ShopifyMonitor-macOS-Intel.zip"
-            (cd dist && zip -r "$ASSET" .)
+          for pair in $ASSETS; do [ "${pair%%=*}" = "$OS" ] && NAME=${pair#*=}; done
+          ASSET="$PWD/$NAME"
+          if [ "$OS" = "windows-latest" ]; then
+            (cd dist && zip -r "$ASSET" . 2>/dev/null) || powershell -Command "Compress-Archive -Path dist/* -DestinationPath $NAME -Force"
           else
-            ASSET="$PWD/ShopifyMonitor-macOS.zip"
             (cd dist && zip -r "$ASSET" .)
           fi
           gh release create desktop-v1 --title "Restock Radar 桌面程式" --notes "Restock Radar：任何 Shopify 商店的補貨／上新／降價監測。下載對應系統的 zip，解壓後執行；在「設定」新增商店與通知（Discord / Telegram）。" 2>/dev/null || true
           gh release upload desktop-v1 "$ASSET" --clobber
+
+  finalize:
+    needs: [plan, build]
+    if: always() && needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Offer the update once every download is current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=$(git log -1 --format=%ct -- app.py skylrk_monitor pyproject.toml)
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/desktop-v1" --jq '.assets[]|.name+" "+.updated_at')
+          for pair in $ASSETS; do
+            at=$(echo "$assets" | awk -v n="${pair#*=}" '$1==n{print $2}')
+            if [ -z "$at" ] || [ "$(date -u -d "$at" +%s)" -lt "$code" ]; then
+              echo "${pair#*=} not rebuilt yet; version.json unchanged (the schedule retries)."; exit 0
+            fi
+          done
+          python3 - <<'PY'
+          import json
+          rel = json.load(open("packaging/release.json", encoding="utf-8"))
+          cur = json.load(open("version.json", encoding="utf-8"))
+          if cur.get("version") != rel["version"]:
+              cur.update(version=rel["version"], notes=rel["notes"])
+              json.dump(cur, open("version.json", "w", encoding="utf-8"), ensure_ascii=False)
+              print("version.json ->", rel["version"])
+          PY
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git config user.name "restock-monitor"
+            git config user.email "restock-monitor@users.noreply.github.com"
+            git commit -m "Offer desktop app update"
+            git pull --rebase origin main && git push
+          fi

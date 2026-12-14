@@ -1641,6 +1641,30 @@ def web_watch_report(config, state, domain):
         soon = sum(1 for p in bucket["_catalog"] if p.get("soon"))
         return f"GitHub 讀得到 {st['domain']}：{n} 件商品" + (f"，其中 {soon} 件即將發售" if soon else "") + "。網頁重新整理就會看到。"
     err = ((bucket.get("_health") or {}).get("last_error") or "").strip()
-    if err:
-        return f"GitHub 的伺服器也被 {st['domain']} 擋住了（{err[:120]}），這家店只能用桌面程式監測。"
-    return f"{st['domain']} 沒有讀到商品，可能不是 Shopify 商店。"
+    if "404" in err or not err:
+        return f"{st['domain']} 沒有公開的 Shopify 商品清單（多半不是 Shopify 商店），GitHub 和網頁版都讀不到。"
+    return f"GitHub 的伺服器也被 {st['domain']} 擋住了（{err[:120]}），這家店只能用桌面程式監測。"
+
+
+def web_watch_finish(config, state, domain):
+    """After the first check of a shop the web page asked for: report, and if
+    GitHub could not read it, take it back out of the config (it would only
+    fail every round) and remember why in state["_web_blocked"], so the page
+    says so instead of offering the button again. Returns the message."""
+    msg = web_watch_report(config, state, domain)
+    st = get_store(config, domain)
+    blocked = state.get("_web_blocked") if isinstance(state.get("_web_blocked"), dict) else {}
+    if not st:
+        return msg
+    bucket = (state.get("_stores") or {}).get(st["id"]) or {}
+    if bucket.get("_catalog"):
+        blocked.pop(st["domain"], None)
+    elif st.get("alert_new", True) is False:
+        err = ((bucket.get("_health") or {}).get("last_error") or "").strip()
+        blocked[st["domain"]] = {"error": err[:200] or "no products", "not_shopify": "404" in err or not err,
+                                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        remove_store(config, st["id"])
+        (state.get("_stores") or {}).pop(st["id"], None)
+        msg += "（已自動從監測清單移除）"
+    state["_web_blocked"] = blocked
+    return msg

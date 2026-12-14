@@ -71,7 +71,10 @@ def main(argv=None):
             if args.report:
                 m = core.WEB_REQUEST_RE.match(args.title or "")
                 dom = core.normalize_domain(m.group(2)) if m else ""
-                print(core.web_watch_report(config, core.load_json(args.state, {}), dom))
+                state = core.load_json(args.state, {})
+                print(core.web_watch_finish(config, state, dom))
+                core.save_json(args.config, config)
+                core.save_json(args.state, state)
                 return
             _action, _dom, msg = core.web_watch_request(config, args.title)
         except ValueError as e:

@@ -972,34 +972,6 @@
         "domo-spa": "baseline",
         "lightning-charging-cable": "baseline"
       }
-    },
-    "kham": {
-      "_last_check": 1797268655.5,
-      "_health": {
-        "fail_streak": 3,
-        "rate_limited": false,
-        "rate_limit_streak": 0,
-        "failures": 1,
-        "attempts": 1,
-        "last_error": "catalog: HTTP Error 404: Not Found"
-      },
-      "_status_sent": {
-        "sent_at": "2026-12-14T17:15:33.668399+00:00"
-      }
-    },
-    "humanmade": {
-      "_last_check": 1797268655.5,
-      "_health": {
-        "fail_streak": 1,
-        "rate_limited": false,
-        "rate_limit_streak": 0,
-        "failures": 1,
-        "attempts": 1,
-        "last_error": "catalog: HTTP Error 403: Forbidden"
-      },
-      "_status_sent": {
-        "sent_at": "2026-12-14T17:17:37.135117+00:00"
-      }
     }
   },
   "_health": {
@@ -1011,5 +983,17 @@
     ],
     "rate_limit_streak": 0,
     "fail_streak": 3
+  },
+  "_web_blocked": {
+    "kham.com.tw": {
+      "error": "catalog: HTTP Error 404: Not Found",
+      "not_shopify": true,
+      "at": "2026-12-14T17:37:28+00:00"
+    },
+    "humanmade.jp": {
+      "error": "catalog: HTTP Error 403: Forbidden",
+      "not_shopify": false,
+      "at": "2026-12-14T17:37:28+00:00"
+    }
   }
 }

@@ -230,6 +230,13 @@ function checkoutUrl(items, host = STORE) {
 // Shops the GitHub monitor reads for the page (no browser block there): host -> data.
 const REPO = "playhere888-cat/skylrk-restock-monitor";
 let ghStores = new Map();
+let ghBlocked = {};   // host -> {error, not_shopify, at}: GitHub tried and could not read it
+// Blocked record that is newer than any request sent from this browser since.
+const ghBlock = host => { const x = ghBlocked[hostKey(host)]; const sent = ghReq[hostKey(host)];
+  return x && !(sent && sent > Date.parse(x.at || 0)) ? x : null; };
+const blockedText = x => x.not_shopify
+  ? "這家沒有公開的 Shopify 商品清單（多半不是 Shopify 商店），網頁版和 GitHub 都讀不到。"
+  : `這家店有防機器人保護，GitHub 的伺服器也被擋（${x.error.slice(0, 60)}），請用桌面程式監測。`;
 const hostKey = h => String(h || "").toLowerCase().replace(/^www\./, "");
 const ghStore = host => ghStores.get(hostKey(host));
 const GHREQ_KEY = "mnbot.ghreq.v1";   // host -> time the watch request was sent
@@ -361,6 +368,8 @@ async function load() {
         checked: bk._last_check ? new Date(bk._last_check * 1000) : null, error: (bk._health || {}).last_error || "", web: st.alert_new === false });
     }
     ghStores = gh;
+    ghBlocked = {};
+    for (const [d, x] of Object.entries(state._web_blocked || {})) ghBlocked[hostKey(d)] = { error: "", ...x };
     // Restock Radar v2 = multi-store files; this page shows the SKYLRK store
     // (or the first store). v1 single-store files still work unchanged.
     if (Array.isArray(config.stores)) {
@@ -465,7 +474,8 @@ function tileBuy(host, it) {
 }
 
 function extBlockedNote(host) {
-  const g = ghStore(host), sent = ghReq[hostKey(host)];
+  const g = ghStore(host), sent = ghReq[hostKey(host)], bl = ghBlock(host);
+  if (bl) return blockedText(bl);
   if (g && g.error) return "這家店連 GitHub 也擋，請開商品頁或複製網址到桌面程式監測";
   if (g) return g.items.length ? "GitHub 監測的商品清單裡還沒有這件" : "已交給 GitHub 監測，等第一次讀取（重新整理看看）";
   if (sent && Date.now() - sent < 30 * 60000) return "已送出 GitHub 監測請求，1～2 分鐘後重新整理";
@@ -478,9 +488,14 @@ function renderBrowse(list, terms) {
     <button class="chip" id="closeBrowse">✕ 返回</button></div>`;
   if (!b.items && !b.error) { list.innerHTML = head + `<p class="note">讀取商品清單中…</p>`; return; }
   if (b.error) {
-    const g = b.gh, sent = ghReq[hostKey(b.host)];
+    const g = b.gh, sent = ghReq[hostKey(b.host)], bl = ghBlock(b.host);
     let h2, meta, act;
-    if (g && g.error) {
+    if (bl) {
+      h2 = bl.not_shopify ? "這不是 Shopify 商店" : "GitHub 的伺服器也被這家店擋住了";
+      meta = blockedText(bl);
+      act = `<a class="btn" href="${esc(b.url)}">打開商店頁</a>` +
+        (bl.not_shopify ? "" : `<button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>`);
+    } else if (g && g.error) {
       h2 = "GitHub 的伺服器也被這家店擋住了";
       meta = `這家店有防機器人保護（${esc(g.error.slice(0, 80))}），網頁版讀不到，請用桌面程式監測。`;
       act = `<button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>

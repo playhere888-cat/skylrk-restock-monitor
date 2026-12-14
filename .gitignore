@@ -7,3 +7,4 @@ build/
 events.log
 *.bak
 *.tmp
+.pytest_cache/

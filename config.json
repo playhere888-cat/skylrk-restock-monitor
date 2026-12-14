@@ -108,30 +108,6 @@
       "keywords": [],
       "exclude_keywords": [],
       "size_priority": []
-    },
-    {
-      "id": "kham",
-      "domain": "kham.com.tw",
-      "currency": "",
-      "watch_new": true,
-      "keywords": [],
-      "exclude_keywords": [],
-      "price_alerts": "off",
-      "targets": [],
-      "size_priority": [],
-      "alert_new": false
-    },
-    {
-      "id": "humanmade",
-      "domain": "humanmade.jp",
-      "currency": "",
-      "watch_new": true,
-      "keywords": [],
-      "exclude_keywords": [],
-      "price_alerts": "off",
-      "targets": [],
-      "size_priority": [],
-      "alert_new": false
     }
   ]
 }
