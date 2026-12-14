@@ -95,7 +95,14 @@ async function load() {
   loading = true;
   const list = document.getElementById("list");
   try {
-    const [config, state] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json")]);
+    let [config, state] = await Promise.all([getJSON(RAW + "config.json"), getJSON(RAW + "state.json")]);
+    // Restock Radar v2 = multi-store files; this page shows the SKYLRK store
+    // (or the first store). v1 single-store files still work unchanged.
+    if (Array.isArray(config.stores)) {
+      const st = config.stores.find(s => s.domain === "skylrk.com") || config.stores[0] || { targets: [] };
+      config = { store: st.domain, currency: st.currency || "", targets: st.targets || [] };
+      state = (state._stores && state._stores[st.id]) || (state._stores ? {} : state);
+    }
     const targets = [...(config.targets || [])];
     const known = new Set(targets.map(t => t.handle));
     for (const h of (state._auto_handles || [])) if (!known.has(h)) targets.push({ handle: h, variants: [], auto: true });

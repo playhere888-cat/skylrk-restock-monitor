@@ -1,4 +1,4 @@
-"""Command-line interface for the SKYLRK restock monitor program."""
+"""Command-line interface for Restock Radar (any Shopify store)."""
 
 import argparse
 import os
@@ -13,7 +13,7 @@ def _webhook():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="skylrk-monitor", description="SKYLRK (Shopify) 補貨監測程式")
+    parser = argparse.ArgumentParser(prog="restock-radar", description=f"{core.APP_NAME}：Shopify 補貨・上新・降價監測")
     parser.add_argument("--config", default=str(core.DEFAULT_CONFIG), help="config.json 路徑")
     parser.add_argument("--state", default=str(core.DEFAULT_STATE), help="state.json 路徑")
     sub = parser.add_subparsers(dest="cmd")
@@ -22,12 +22,32 @@ def main(argv=None):
     p_watch = sub.add_parser("watch", help="本機持續監測")
     p_watch.add_argument("--interval", type=int, default=60, help="檢查間隔秒數（預設 60）")
     sub.add_parser("status", help="顯示目前監測目標的即時庫存")
-    sub.add_parser("list", help="列出監測目標")
-    p_add = sub.add_parser("add", help="新增監測商品（網址或 handle）")
+    sub.add_parser("list", help="列出所有商店與監測商品")
+    p_add = sub.add_parser("add", help="新增監測商品（貼商品網址；新商店會自動建立）")
     p_add.add_argument("target")
     p_add.add_argument("--label", default=None, help="顯示標籤，例如顏色名")
+    p_add.add_argument("--store", default=None, help="只貼 handle 時指定商店（id 或網域）")
     p_rm = sub.add_parser("remove", help="移除監測商品")
     p_rm.add_argument("target")
+    p_rm.add_argument("--store", default=None)
+    p_store = sub.add_parser("store", help="管理商店：store add|remove|list|set")
+    ss = p_store.add_subparsers(dest="store_cmd")
+    s_add = ss.add_parser("add", help="新增商店（網域或網址）")
+    s_add.add_argument("domain")
+    s_add.add_argument("--currency", default="")
+    s_rm = ss.add_parser("remove", help="移除商店")
+    s_rm.add_argument("store")
+    ss.add_parser("list", help="列出商店")
+    s_set = ss.add_parser("set", help="調整商店設定")
+    s_set.add_argument("store")
+    s_set.add_argument("--keywords", default=None, help="上新關鍵字，逗號分隔（空字串＝全部）")
+    s_set.add_argument("--exclude", default=None, help="排除關鍵字，逗號分隔")
+    s_set.add_argument("--price-alerts", choices=core.PRICE_MODES, default=None)
+    s_set.add_argument("--watch-new", choices=["on", "off"], default=None, help="是否監測整間店上新")
+    s_set.add_argument("--currency", default=None)
+    p_pre = sub.add_parser("preset", help="加入預設清單：preset list | preset add <id>")
+    p_pre.add_argument("action", choices=["list", "add"])
+    p_pre.add_argument("preset_id", nargs="?")
     sub.add_parser("test-notify", help="發一則測試訊息到 Discord / Telegram")
     p_hist = sub.add_parser("history", help="顯示最近的補貨 / 上新 / 價格變動紀錄")
     p_hist.add_argument("-n", type=int, default=30, help="顯示筆數（預設 30）")
@@ -67,15 +87,69 @@ def main(argv=None):
             print(f"有新版程式 v{update['version']} 可下載（目前 v{core.APP_VERSION}）：{update['url']}")
         for r in core.status_rows(config):
             if "error" in r:
-                print(f"{r['handle']}: 查詢失敗 {r['error']}")
+                print(f"[{r['store']}] {r['handle']}: 查詢失敗 {r['error']}")
             else:
-                print(f"{r['product']} / {r['label']}: {'有貨' if r['available'] else '缺貨'}  {r['price']}  {r['url']}")
+                print(f"[{r['store']}] {r['product']} / {r['label']}: {'有貨' if r['available'] else '缺貨'}  {r['price']}  {r['url']}")
     elif cmd == "list":
-        for t in config["targets"]:
-            print(f"- {t['handle']}" + (f"（{t['label']}）" if t.get("label") else ""))
+        if not config["stores"]:
+            print("尚無商店。用 `add <商品網址>` 或 `store add <網域>` 新增。")
+        for st in config["stores"]:
+            extra = []
+            if st.get("keywords"):
+                extra.append("關鍵字 " + ",".join(st["keywords"]))
+            if not st.get("watch_new", True):
+                extra.append("不監測上新")
+            print(f"{st['id']}  {st['domain']}  {len(st['targets'])} 件" + (f"（{'；'.join(extra)}）" if extra else ""))
+            for t in st["targets"]:
+                print(f"  - {t['handle']}" + (f"（{t['label']}）" if t.get("label") else ""))
+    elif cmd == "store":
+        try:
+            if args.store_cmd == "add":
+                st, created = core.add_store(config, args.domain, args.currency)
+                print(("已新增商店：" if created else "已存在：") + f"{st['id']} {st['domain']}")
+            elif args.store_cmd == "remove":
+                if not core.remove_store(config, args.store):
+                    sys.exit(f"找不到商店：{args.store}")
+                print(f"已移除：{args.store}")
+            elif args.store_cmd == "set":
+                st = core.get_store(config, args.store)
+                if not st:
+                    sys.exit(f"找不到商店：{args.store}")
+                split = lambda v: [x.strip() for x in v.replace("，", ",").split(",") if x.strip()]  # noqa: E731
+                if args.keywords is not None:
+                    st["keywords"] = split(args.keywords)
+                if args.exclude is not None:
+                    st["exclude_keywords"] = split(args.exclude)
+                if args.price_alerts:
+                    st["price_alerts"] = args.price_alerts
+                if args.watch_new:
+                    st["watch_new"] = args.watch_new == "on"
+                if args.currency is not None:
+                    st["currency"] = args.currency
+                print(f"已更新：{st['id']}")
+            else:
+                for st in config["stores"]:
+                    print(f"{st['id']}  {st['domain']}  {len(st['targets'])} 件")
+                return
+        except ValueError as e:
+            sys.exit(str(e))
+        core.save_json(args.config, config)
+    elif cmd == "preset":
+        from . import presets
+        items = presets.load_presets(fetch=lambda u: core._fetch_json(u, retries=1))
+        if args.action == "list" or not args.preset_id:
+            for it in items:
+                print(f"{it['id']}  {it.get('name', '')}  （{len(it.get('targets', []))} 件）")
+            return
+        it = next((x for x in items if x["id"] == args.preset_id), None)
+        if not it:
+            sys.exit(f"沒有這個預設清單：{args.preset_id}")
+        n = presets.apply_preset(core, config, it)
+        core.save_json(args.config, config)
+        print(f"已加入 {it['id']}：新增 {n} 件商品")
     elif cmd == "add":
         try:
-            added = core.add_target(config, args.target, args.label)
+            added = core.add_target(config, args.target, args.label, store=args.store)
         except ValueError as e:
             sys.exit(str(e))
         if added:
@@ -85,7 +159,7 @@ def main(argv=None):
             print("這個商品已在監測清單中")
     elif cmd == "remove":
         try:
-            removed = core.remove_target(config, args.target)
+            removed = core.remove_target(config, args.target, store=args.store)
         except ValueError as e:
             sys.exit(str(e))
         if removed:
@@ -101,11 +175,11 @@ def main(argv=None):
         text = ["這是一則測試訊息，監測程式運作正常。"]
         all_ok = True
         if hook:
-            ok = core.send_status_discord(hook, config["store"], text, title="測試通知")
+            ok = core.send_status_discord(hook, core.APP_NAME, text, title="測試通知")
             print("Discord:", "sent" if ok else "failed")
             all_ok &= ok
         if tg:
-            ok = core.send_status_telegram(tg, config["store"], text, title="測試通知")
+            ok = core.send_status_telegram(tg, core.APP_NAME, text, title="測試通知")
             print("Telegram:", "sent" if ok else "failed")
             all_ok &= ok
         if not all_ok:

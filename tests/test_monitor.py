@@ -131,11 +131,11 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(core.parse_handle("https://skylrk.com/products/domo?variant=1"), "domo")
         self.assertEqual(core.parse_handle("DOMO"), "domo", "handles are lowercased")
         self.assertEqual(core.parse_handle("domo-m-frog"), "domo-m-frog")
-        config = {"store": "skylrk.com", "targets": []}
+        config = core.migrate_config({"store": "skylrk.com", "targets": []})
         self.assertTrue(core.add_target(config, "https://skylrk.com/products/domo"))
         self.assertFalse(core.add_target(config, "domo"), "duplicate add is a no-op")
         self.assertTrue(core.remove_target(config, "domo"))
-        self.assertEqual(config["targets"], [])
+        self.assertEqual(config["stores"][0]["targets"], [])
 
     def test_atomic_save_and_backup_recovery(self):
         with tempfile.TemporaryDirectory() as d:
@@ -378,3 +378,143 @@ class NewFeatureTests(unittest.TestCase):
         text, buttons = core._telegram_text(p)
         self.assertIn("A&lt;b&gt;&amp;", text)
         self.assertEqual(buttons[0][1], "https://s.com/cart/1:2?checkout")
+
+
+class MultiStoreTests(unittest.TestCase):
+    """Generic Shopify version: v2 config, state migration, per-store isolation."""
+
+    V1 = {"currency": "USD", "store": "skylrk.com",
+          "targets": [{"handle": "domo", "variants": [], "label": "DOMO (S)", "quantity": "7"}]}
+
+    def setUp(self):
+        self._orig = {n: getattr(core, n) for n in (
+            "fetch_product_json", "fetch_catalog", "_send_payload", "send_status_discord")}
+        self.sent = []
+        core._send_payload = lambda hook, p: self.sent.append(p) or True
+        core.send_status_discord = lambda *a, **k: True
+        self.catalogs = {}
+        self.products = {}
+        core.fetch_catalog = lambda store, **k: self.catalogs.get(store, [])
+        core.fetch_product_json = lambda store, handle, **k: copy.deepcopy(self.products[(store, handle)])
+
+    def tearDown(self):
+        for n, fn in self._orig.items():
+            setattr(core, n, fn)
+
+    def test_migrate_v1_config(self):
+        cfg = core.migrate_config(copy.deepcopy(self.V1))
+        self.assertEqual(cfg["version"], 2)
+        st = cfg["stores"][0]
+        self.assertEqual((st["id"], st["domain"], st["currency"]), ("skylrk", "skylrk.com", "USD"))
+        self.assertEqual(st["targets"][0]["quantity"], 7)
+        self.assertEqual(st["price_alerts"], "drop")
+        self.assertEqual(core.migrate_config(cfg), cfg, "migration is idempotent")
+        self.assertEqual(core.migrate_config(None)["stores"], [])
+
+    def test_repo_config_and_presets_are_valid(self):
+        root = Path(__file__).resolve().parents[1]
+        cfg = core.migrate_config(json.loads((root / "config.json").read_text()))
+        self.assertEqual(cfg["stores"][0]["domain"], "skylrk.com")
+        self.assertEqual(len(cfg["stores"][0]["targets"]), 18)
+        presets = json.loads((root / "presets.json").read_text())["presets"]
+        self.assertTrue(presets and presets[0]["store"]["domain"])
+
+    def test_domains_and_ids(self):
+        self.assertEqual(core.normalize_domain("https://WWW.Shop.com/products/x?y=1"), "www.shop.com")
+        self.assertEqual(core.normalize_domain("abc.myshopify.com"), "abc.myshopify.com")
+        with self.assertRaises(ValueError):
+            core.normalize_domain("not a shop")
+        self.assertEqual(core.store_id_for("www.kith.com"), "kith")
+        self.assertEqual(core.store_id_for("kith.com", {"kith"}), "kith-2")
+        self.assertEqual(core.store_id_for("abc.myshopify.com"), "abc")
+
+    def test_add_product_url_adds_store(self):
+        cfg = core.migrate_config(copy.deepcopy(self.V1))
+        self.assertTrue(core.add_target(cfg, "https://shop.example.com/products/Cool-Thing?variant=3"))
+        st = core.get_store(cfg, "shop.example.com")
+        self.assertEqual(st["targets"][0]["handle"], "cool-thing")
+        with self.assertRaises(ValueError):
+            core.add_target(cfg, "bare-handle")  # ambiguous with 2 stores
+        self.assertTrue(core.add_target(cfg, "bare-handle", store="skylrk"))
+        self.assertTrue(core.remove_target(cfg, "https://shop.example.com/products/cool-thing"))
+        self.assertTrue(core.remove_store(cfg, "shop.example.com"))
+        self.assertEqual(len(cfg["stores"]), 1)
+
+    def test_v1_state_migrates_to_first_store(self):
+        cfg = core.migrate_config(copy.deepcopy(self.V1))
+        old = {"domo:1": {"available": False, "price": 100}, "_known_products": ["domo"]}
+        st = core.migrate_state(old, cfg)
+        self.assertEqual(st["_stores"]["skylrk"]["domo:1"]["available"], False)
+        # flip after migration still alerts (state really carried over)
+        self.products[("skylrk.com", "domo")] = {"title": "DOMO", "handle": "domo",
+                                                  "variants": [{"id": 1, "title": "S", "price": 100, "available": True}]}
+        self.catalogs["skylrk.com"] = [{"handle": "domo", "title": "DOMO"}]
+        st = core.check_all(cfg, old, HOOK, log=lambda *a: None)
+        self.assertEqual([p["kind"] for p in self.sent], ["restock"])
+        self.assertEqual(self.sent[0]["quantity"], 7)
+
+    def test_same_handle_in_two_stores_is_isolated(self):
+        cfg = core.migrate_config({"stores": [
+            {"domain": "a.com", "targets": [{"handle": "tee"}]},
+            {"domain": "b.com", "targets": [{"handle": "tee"}]}]})
+        for d in ("a.com", "b.com"):
+            self.products[(d, "tee")] = {"title": d, "handle": "tee",
+                                         "variants": [{"id": 9, "title": "M", "price": 100, "available": False}]}
+        state = core.check_all(cfg, {}, HOOK, log=lambda *a: None)
+        self.products[("b.com", "tee")]["variants"][0]["available"] = True
+        state = core.check_all(cfg, state, HOOK, log=lambda *a: None)
+        self.assertEqual([(p["store"], p["kind"]) for p in self.sent], [("b.com", "restock")])
+        self.assertFalse(state["_stores"]["a"]["tee:9"]["available"])
+
+    def test_keyword_filter_for_new_products(self):
+        cfg = core.migrate_config({"stores": [{"domain": "a.com", "targets": [],
+                                                "keywords": "collab, LIMITED", "exclude_keywords": ["kids"]}]})
+        self.catalogs["a.com"] = [{"handle": "old", "title": "Old"}]
+        state = core.check_all(cfg, {}, HOOK, log=lambda *a: None)
+        self.catalogs["a.com"] += [
+            {"handle": "x1", "title": "Plain Tee"},
+            {"handle": "x2", "title": "Hoodie", "tags": ["Limited"]},
+            {"handle": "x3", "title": "Collab Kids Tee"},
+        ]
+        for h in ("x1", "x2", "x3"):
+            self.products[("a.com", h)] = {"title": h, "handle": h, "variants": []}
+        state = core.check_all(cfg, state, HOOK, log=lambda *a: None)
+        self.assertEqual([p["handle"] for p in self.sent if p["kind"] == "new"], ["x2"])
+        self.assertEqual(state["_stores"]["a"]["_auto_handles"], ["x2"])
+        self.assertIn("x1", state["_stores"]["a"]["_known_products"], "non-matching product never re-alerts")
+
+    def test_rate_limited_store_cools_down_alone(self):
+        import urllib.error
+        cfg = core.migrate_config({"stores": [
+            {"domain": "a.com", "targets": [{"handle": "t"}], "watch_new": False},
+            {"domain": "b.com", "targets": [{"handle": "t"}], "watch_new": False}]})
+        calls = []
+
+        def fetch(store, handle, **k):
+            calls.append(store)
+            if store == "a.com":
+                raise urllib.error.HTTPError("u", 429, "Too Many", None, None)
+            return {"title": "T", "handle": handle, "variants": []}
+        core.fetch_product_json = fetch
+        state = core.check_all(cfg, {}, HOOK, log=lambda *a: None)
+        self.assertGreater(state["_stores"]["a"]["_health"]["cooldown_until"], 0)
+        self.assertEqual(state["_health"]["limited_stores"], ["a"])
+        self.assertEqual(core.backoff_factor(state), 1, "b is fine: global interval unchanged")
+        calls.clear()
+        state = core.check_all(cfg, state, HOOK, log=lambda *a: None)
+        self.assertEqual(calls, ["b.com"], "a.com skipped while cooling down")
+
+    def test_removed_store_state_pruned(self):
+        cfg = core.migrate_config({"stores": [{"domain": "a.com", "targets": [], "watch_new": False}]})
+        state = core.check_all(cfg, {"_version": 2, "_stores": {"gone": {"x:1": {}}}}, HOOK, log=lambda *a: None)
+        self.assertNotIn("gone", state["_stores"])
+
+    def test_presets_apply(self):
+        from skylrk_monitor import presets
+        cfg = core.migrate_config({})
+        n = presets.apply_preset(core, cfg, presets.load_presets()[0])
+        self.assertEqual(n, 18)
+        self.assertEqual(presets.apply_preset(core, cfg, presets.load_presets()[0]), 0, "re-apply adds nothing")
+        self.assertEqual(cfg["stores"][0]["currency"], "USD")
+        bad = presets.load_presets(fetch=lambda url: {"oops": 1})
+        self.assertEqual(bad[0]["id"], "skylrk", "malformed remote list falls back to built-in")
