@@ -47,6 +47,15 @@
   .chip.set { background:#1f2d3d; color:#fff; }
   .toast { margin:0 12px; padding:9px 12px; border-radius:12px; background:#fff; color:#1a4f9c; font-size:14px; box-shadow:0 4px 12px rgba(70,100,160,.15); }
   .toast.bad { color:#b42318; }
+  .browse-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:#fff; margin:6px 2px 2px; }
+  .browse-head b { font-size:16px; text-shadow:0 1px 3px rgba(20,40,80,.35); }
+  .browse-head .chip { padding:7px 12px; }
+  .mini { display:flex; gap:12px; align-items:center; background:rgba(255,255,255,.94); border-radius:18px; padding:10px 12px; margin:8px 0; box-shadow:0 4px 12px rgba(70,100,160,.14); }
+  .mini img, .mini .noimg { width:64px; height:64px; border-radius:10px; object-fit:cover; background:#eee; flex:0 0 auto; }
+  .mini .t { flex:1; min-width:0; }
+  .mini .t a { color:#1a4f9c; font-weight:700; text-decoration:none; font-size:14px; }
+  .mini .t div { font-size:12px; color:#5a6b80; margin-top:3px; }
+  .mini .btn { flex:0 0 auto; padding:8px 12px; font-size:13px; }
   .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
   .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
   .badge.soon { background:#efe7ff; color:#6d3fd1; }
@@ -153,6 +162,8 @@ function checkoutUrl(items, host = STORE) {
   return `https://${host}/cart/${items.map(([id, n]) => `${id}:${n}`).join(",")}?checkout${qs ? "&" + qs : ""}`;
 }
 let catalogHandles = new Set();
+let catalogItems = [];
+let browse = null;   // { host, label, items, error } while browsing a pasted shop / collection link
 let showSoon = false, query = "", lastData = null, lastSoon = [], loading = false, staleWarn = false;
 
 // ----- 快選：貼商品網址加入（只存在這個瀏覽器）-----
@@ -309,6 +320,9 @@ async function load() {
                soon: true, quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
     });
     catalogHandles = new Set(cat.keys());
+    catalogItems = [...cat.values()].map(p => ({ handle: p.h, title: p.t, img: fixImg(p.img),
+      price: Math.min(...(p.v || []).map(v => v[3]).filter(x => x > 0), Infinity), inCount: (p.v || []).filter(v => v[2]).length,
+      total: (p.v || []).length, soon: !!p.soon }));
     staleWarn = false;
     const latestDate = latest ? new Date(latest) : new Date();
     document.getElementById("updated").textContent = latestDate.toLocaleString("zh-TW", { hour12: false });
@@ -336,11 +350,38 @@ async function load() {
   }
 }
 
+function renderBrowse(list, terms) {
+  const b = browse;
+  const head = `<div class="browse-head"><b>${esc(b.host)}・${esc(b.label)}${b.items ? `（${b.items.length}）` : ""}</b>
+    <button class="chip" id="closeBrowse">✕ 返回</button></div>`;
+  if (!b.items && !b.error) { list.innerHTML = head + `<p class="note">讀取商品清單中…</p>`; return; }
+  if (b.error) {
+    list.innerHTML = head + `<section class="card"><h2>這家商店不讓網頁直接讀商品清單</h2>
+      <div class="meta">可以在商店裡點進想要的商品，再把「商品頁」網址貼到上面的搜尋框加入快選；
+      或把這個網址交給桌面程式，它會監測整間店的上新。</div>
+      <div class="actions"><a class="btn" href="${esc(b.url)}">打開商店頁</a>
+      <button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button></div></section>`;
+    return;
+  }
+  const items = b.items.filter(it => !terms.length || terms.some(q => it.title.toLowerCase().includes(q)));
+  list.innerHTML = head + `<p class="note" style="color:#fff;padding:2px 4px 4px;text-align:left">點「⭐ 加入快選」把想搶的商品放到主清單最上面；可以用上面的搜尋框篩選。</p>` +
+    (items.length ? items.map(it => {
+      const key = b.host === STORE ? it.handle : extKey(b.host, it.handle);
+      const on = quick.includes(key) || (b.host === STORE && (lastData || []).some(c => c.handle === it.handle && !c.quick));
+      const url = `https://${b.host}/products/${it.handle}`;
+      const status = it.soon ? "即將發售" : it.total ? (it.inCount ? `有貨 ${it.inCount}/${it.total}` : "已售完") : "";
+      return `<div class="mini">${it.img ? `<img src="${esc(it.img)}" alt="" loading="lazy">` : `<span class="noimg"></span>`}
+        <div class="t"><a href="${url}">${esc(it.title)}</a><div>${isFinite(it.price) ? fmtPrice(it.price) + "　·　" : ""}${status}</div></div>
+        <button type="button" class="btn star${on ? " on" : ""}" data-addkey="${esc(key)}"${on ? " disabled" : ""}>${on ? "已加入" : "⭐ 加入快選"}</button></div>`;
+    }).join("") : `<p class="note">沒有符合的商品。</p>`);
+}
+
 function render() {
   const list = document.getElementById("list");
   if (!lastData) return;
   const scrollY = window.scrollY;
   const terms = expandQuery(query.trim().toLowerCase()).split(/\s+/).filter(Boolean);
+  if (browse) { renderBrowse(list, terms); return; }
   const source = showSoon ? lastSoon : lastData;
   const shown = source.filter(c =>
     (!terms.length || terms.some(q => c.title.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q) || c.search.includes(q) || c.rows.some(r => r.label.toLowerCase().includes(q))))
@@ -399,6 +440,15 @@ function addQuick(h) {
 document.getElementById("list").addEventListener("click", e => {
   const add = e.target.closest("[data-quick]");
   if (add) { addQuick(add.dataset.quick); toast("已加入快選：開賣後會出現在主清單最上面，可直接選尺寸結帳。"); load(); return; }
+  if (e.target.closest("#closeBrowse")) { browse = null; query = ""; qEl.value = ""; render(); return; }
+  const ak = e.target.closest("[data-addkey]");
+  if (ak) {
+    const key = ak.dataset.addkey;
+    if (!quick.includes(key)) { quick.unshift(key); saveQuick(); }
+    toast("已加入快選，返回主清單就會在最上面。");
+    load();
+    return;
+  }
   const cp = e.target.closest("[data-copy]");
   if (cp) {
     const done = () => toast("網址已複製。到桌面程式「設定 → 商店與商品」貼上即可監測，會自動檢查並建議設定。");
@@ -423,7 +473,7 @@ function handleLink(text) {
   if (!/^https?:$/.test(u.protocol)) return false;
   const host = u.hostname.replace(/^www\./, "").toLowerCase();
   const m = u.pathname.match(/\/products\/([A-Za-z0-9_-]+)/);
-  if (!m) { toast("請貼「商品頁」網址（網址裡有 /products/），才能加入快選。", true); return true; }
+  if (!m) { openBrowse(host, u); return true; }
   if (host !== STORE) {
     const key = extKey(host, m[1].toLowerCase());
     if (!quick.includes(key)) { quick.unshift(key); saveQuick(); }
@@ -441,6 +491,39 @@ function handleLink(text) {
   load();
   return true;
 }
+// A shop or collection link (e.g. /collections/all) lists its products so you can pick some.
+async function openBrowse(host, u) {
+  const col = u.pathname.match(/\/collections\/([A-Za-z0-9_-]+)/);
+  const label = col ? (col[1] === "all" ? "全部商品" : col[1]) : "全部商品";
+  browse = { host, label, url: u.href, items: null, error: null };
+  showSoonView(false);
+  if (host === STORE && (!col || col[1] === "all") && catalogItems.length) {
+    browse.items = catalogItems;
+    render();
+    return;
+  }
+  render();
+  const mine = browse;
+  try {
+    const path = col ? `/collections/${col[1]}/products.json` : "/products.json";
+    const r = await fetch(`https://${host}${path}?limit=250`, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    if (!Array.isArray(j.products)) throw new Error("format");
+    mine.items = j.products.map(p => {
+      let img = (p.images || [])[0]?.src || "";
+      if (img.startsWith("//")) img = "https:" + img;
+      if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=128";
+      const vs = p.variants || [];
+      const prices = vs.map(v => Math.round(parseFloat(v.price) * 100)).filter(x => x > 0);
+      return { handle: p.handle, title: p.title || p.handle, img, price: prices.length ? Math.min(...prices) : Infinity,
+               inCount: vs.filter(v => v.available).length, total: vs.length };
+    });
+  } catch {
+    mine.error = true;
+  }
+  if (browse === mine) render();
+}
 const qEl = document.getElementById("q");
 qEl.addEventListener("input", e => {
   if (/^\s*https?:\/\//i.test(e.target.value)) {
@@ -456,7 +539,7 @@ function showSoonView(on) {
   b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
   render();
 }
-document.getElementById("soonBtn").addEventListener("click", () => showSoonView(!showSoon));
+document.getElementById("soonBtn").addEventListener("click", () => { browse = null; showSoonView(!showSoon); });
 document.getElementById("refresh").addEventListener("click", load);
 
 // ----- 結帳設定面板 -----
