@@ -80,6 +80,10 @@
   .sites[hidden] { display:none; }
   .sites .lbl { flex:0 0 auto; color:#fff; font-size:13px; font-weight:700; text-shadow:0 1px 3px rgba(20,40,80,.35); }
   .site { flex:0 0 auto; display:flex; align-items:center; gap:6px; background:rgba(255,255,255,.9); border-radius:999px; padding:6px 6px 6px 12px; font-size:13px; cursor:pointer; border:0; font-family:inherit; color:#14202e; }
+  .site .n.bad { background:#fde8e6; color:#b42318; }
+  .site .n.ok { background:#e3f6e8; color:#0a7d2c; }
+  .diag { margin:10px 0 0; padding:8px 10px; background:#f4f7fc; border-radius:12px; font-size:12px; color:#3d4c5f; line-height:1.6; }
+  .diag b { color:#14202e; }
   .site .n { background:#efe7ff; color:#6d3fd1; border-radius:999px; padding:1px 7px; font-size:11px; font-weight:700; }
   .site .rm { border:0; background:#eef2f8; border-radius:50%; width:20px; height:20px; font-size:11px; cursor:pointer; color:#5a6b80; padding:0; }
   .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
@@ -504,9 +508,10 @@ function renderBrowse(list, terms) {
     let h2, meta, act;
     if (bl) {
       h2 = bl.not_shopify ? "這不是 Shopify 商店" : "GitHub 的伺服器也被這家店擋住了";
-      meta = blockedText(bl);
+      meta = blockedText(bl) + (bl.not_shopify ? "" :
+        "<br>解法：在桌面程式「設定 → 通知 → 同步到網頁版」開啟同步，用你家裡的網路讀，這裡就會顯示。");
       act = `<a class="btn" href="${esc(b.url)}">打開商店頁</a>` +
-        (bl.not_shopify ? "" : `<button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>`);
+        (bl.not_shopify ? "" : `<a class="btn star" data-ghwatch="${esc(hostKey(b.host))}" href="${esc(watchUrl(b.host))}" target="_blank" rel="noopener">GitHub 再試一次</a>`);
     } else if (g && g.error) {
       h2 = "GitHub 的伺服器也被這家店擋住了";
       meta = `這家店有防機器人保護（${esc(g.error.slice(0, 80))}），網頁版讀不到，請用桌面程式監測。`;
@@ -514,7 +519,7 @@ function renderBrowse(list, terms) {
         ${g.web ? `<a class="btn" href="${esc(watchUrl(b.host, true))}" target="_blank" rel="noopener">停止 GitHub 監測</a>` : ""}`;
     } else if (g || (sent && Date.now() - sent < 30 * 60000)) {
       h2 = "已交給 GitHub 監測，等第一次讀取";
-      meta = "GitHub 機器人讀完商品清單（通常 1～2 分鐘）就會出現在這裡，之後跟著監測一起更新。請稍後按「重新整理」。";
+      meta = "GitHub 機器人讀完商品清單（通常 1～2 分鐘）會自動顯示結果，不用手動重新整理。";
       act = `<a class="btn" href="${esc(b.url)}">打開商店頁</a>`;
     } else {
       h2 = "這家商店不讓網頁直接讀商品清單";
@@ -523,7 +528,7 @@ function renderBrowse(list, terms) {
       act = `<a class="btn buy" data-ghwatch="${esc(hostKey(b.host))}" href="${esc(watchUrl(b.host))}" target="_blank" rel="noopener">交給 GitHub 監測</a>
         <button type="button" class="btn star" data-copy="${esc(b.url)}">複製網址給桌面程式</button>`;
     }
-    list.innerHTML = head + `<section class="card"><h2>${h2}</h2><div class="meta">${meta}</div><div class="actions">${act}</div></section>`;
+    list.innerHTML = head + `<section class="card"><h2>${h2}</h2><div class="meta">${meta}</div><div class="actions">${act}</div>${diagHtml(b.host)}</section>`;
     return;
   }
   const sorts = [["default", "預設"], ["instock", "有貨優先"], ["new", "最新"], ["low", "價格低→高"], ["high", "價格高→低"]];
@@ -634,7 +639,14 @@ document.getElementById("list").addEventListener("click", e => {
   const sb = e.target.closest("[data-sort]");
   if (sb && browse) { browse.sort = sb.dataset.sort; render(); return; }
   const gw = e.target.closest("[data-ghwatch]");
-  if (gw) { ghReq[gw.dataset.ghwatch] = Date.now(); try { localStorage.setItem(GHREQ_KEY, JSON.stringify(ghReq)); } catch {} setTimeout(render, 300); return; }
+  if (gw) {
+    ghReq[gw.dataset.ghwatch] = Date.now();
+    try { localStorage.setItem(GHREQ_KEY, JSON.stringify(ghReq)); } catch {}
+    delete ghBlocked[gw.dataset.ghwatch];
+    followWatch(gw.dataset.ghwatch);
+    setTimeout(render, 300);
+    return;
+  }
   const ak = e.target.closest("[data-addkey]");
   if (ak) {
     const key = ak.dataset.addkey;
@@ -755,12 +767,74 @@ function recordSite(host, col, label, url) {
   sites = sites.slice(0, 12);
   return rec;
 }
+// ----- 偵錯紀錄：每個網站讀取 / GitHub 請求的結果，存在網站紀錄裡 -----
+const DIAG_KEY = "mnbot.diag.v1";
+let diag = (() => { try { return JSON.parse(localStorage.getItem(DIAG_KEY) || "{}") || {}; } catch { return {}; } })();
+function logDiag(host, text, status) {
+  const k = hostKey(host);
+  const d = diag[k] || (diag[k] = { log: [] });
+  const last = d.log[d.log.length - 1];
+  if (!last || last.text !== text) d.log.push({ at: Date.now(), text });
+  d.log = d.log.slice(-6);
+  if (status) d.status = status;
+  try { localStorage.setItem(DIAG_KEY, JSON.stringify(diag)); } catch {}
+  renderSites();
+}
+const fmtT = t => new Date(t).toLocaleTimeString("zh-TW", { hour12: false, hour: "2-digit", minute: "2-digit" });
+const diagHtml = host => {
+  const d = diag[hostKey(host)];
+  return d?.log?.length ? `<div class="diag"><b>偵錯紀錄</b><br>${d.log.map(x => `${fmtT(x.at)}　${esc(x.text)}`).join("<br>")}</div>` : "";
+};
+const STATUS_BADGE = { blocked: ["bad", "被擋"], notshop: ["bad", "非 Shopify"], wait: ["", "讀取中"], github: ["ok", "GitHub"], desktop: ["ok", "電腦同步"] };
+
+// Follow a "交給 GitHub 監測" request: find the issue, wait for the bot's reply,
+// show it right away (raw state.json can lag a few minutes behind).
+const following = {};
+async function followWatch(host) {
+  const k = hostKey(host);
+  if (following[k]) return;
+  following[k] = true;
+  const since = (ghReq[k] || Date.now()) - 120000;
+  logDiag(k, "已送出 GitHub 監測請求，等機器人處理…", "wait");
+  try {
+    for (let i = 0; i < 30; i++) {           // up to ~10 minutes
+      await new Promise(r => setTimeout(r, i ? 20000 : 8000));
+      let issues;
+      try {
+        const r = await fetch(`https://api.github.com/repos/${REPO}/issues?state=all&per_page=15&sort=created&direction=desc`, { cache: "no-store" });
+        if (!r.ok) continue;
+        issues = await r.json();
+      } catch { continue; }
+      const iss = issues.find(x => x.title.trim().toLowerCase() === `watch: ${k}` && Date.parse(x.created_at) >= since);
+      if (!iss) { if (i === 6) logDiag(k, "還沒看到請求：請確認 GitHub 頁面有按「Create」送出。"); continue; }
+      if (!iss.comments) { logDiag(k, `GitHub 收到請求 #${iss.number}，讀取中…`); continue; }
+      const cr = await fetch(iss.comments_url, { cache: "no-store" }).catch(() => null);
+      const body = cr && cr.ok ? ((await cr.json()).pop()?.body || "") : "";
+      if (!body) continue;
+      const reply = body.split("\n").filter(Boolean).pop();
+      if (/讀得到/.test(reply)) {
+        logDiag(k, "GitHub 讀取成功：" + reply.replace(/。網頁重新整理就會看到。?/, "") + "，資料同步到網頁中（最多約 5 分鐘）。", "github");
+        for (let j = 0; j < 12 && !(ghStore(k)?.items.length); j++) { await new Promise(r => setTimeout(r, 30000)); await load(); }
+      } else {
+        const notShop = /沒有公開|不是 Shopify/.test(reply);
+        ghBlocked[k] = { error: (reply.match(/（([^）]*)）/) || [])[1] || "", not_shopify: notShop, at: new Date().toISOString() };
+        logDiag(k, "GitHub 回覆：" + reply.replace(/（已自動從監測清單移除）/, ""), notShop ? "notshop" : "blocked");
+      }
+      break;
+    }
+  } finally {
+    following[k] = false;
+    if (browse && hostKey(browse.host) === k && !browse.items) openBrowse(browse.host, new URL(browse.url));
+  }
+}
+
 function renderSites() {
   const el = document.getElementById("sites");
   el.hidden = !sites.length;
   el.innerHTML = `<span class="lbl">網站紀錄</span>` + sites.map(x => {
     const n = (siteSoon[x.id] || []).length;
-    return `<span class="site" data-site="${esc(x.id)}">${esc(x.host)}${x.col ? "・" + esc(x.label) : ""}${n ? `<span class="n">即將 ${n}</span>` : ""}<button class="rm" data-rmsite="${esc(x.id)}" aria-label="移除紀錄">✕</button></span>`;
+    const st = STATUS_BADGE[diag[hostKey(x.host)]?.status];
+    return `<span class="site" data-site="${esc(x.id)}">${esc(x.host)}${x.col ? "・" + esc(x.label) : ""}${n ? `<span class="n">即將 ${n}</span>` : st ? `<span class="n ${st[0]}">${st[1]}</span>` : ""}<button class="rm" data-rmsite="${esc(x.id)}" aria-label="移除紀錄">✕</button></span>`;
   }).join("");
 }
 // Check every recorded site (at most every 5 minutes) for upcoming products.
@@ -813,12 +887,21 @@ async function openBrowse(host, u) {
   const mine = browse;
   try {
     mine.items = itemsFromProducts(await fetchSiteProducts(host, col ? col[1] : ""), rec);
+    if (diag[hostKey(host)]) logDiag(host, `網頁直接讀取成功（${mine.items.length} 件）。`, "");
     siteSoon[rec.id] = mine.items.filter(it => it.soon).map(it => ({ ...it, host }));
     saveSites(); renderSites();
   } catch {
     const g = ghStore(host);
-    if (g && g.items.length) { mine.items = g.items; mine.gh = g; siteSoon[rec.id] = g.items.filter(it => it.soon).map(it => ({ ...it, host })); renderSites(); }
-    else { mine.error = true; mine.gh = g || null; }
+    if (g && g.items.length) { mine.items = g.items; mine.gh = g;
+      logDiag(host, `網頁直接讀取被擋（瀏覽器跨網站限制），改用${g.src === "desktop" ? "桌面程式同步" : " GitHub 讀到"}的 ${g.items.length} 件。`, g.src === "desktop" ? "desktop" : "github"); siteSoon[rec.id] = g.items.filter(it => it.soon).map(it => ({ ...it, host })); renderSites(); }
+    else {
+      mine.error = true; mine.gh = g || null;
+      const bl = ghBlock(host);
+      logDiag(host, "網頁直接讀取被擋（瀏覽器跨網站限制）。" + (bl ? (bl.not_shopify ? "GitHub 也讀不到：不是 Shopify 商店。" : "GitHub 的伺服器也被擋。") : ""),
+              bl ? (bl.not_shopify ? "notshop" : "blocked") : undefined);
+      const sent = ghReq[hostKey(host)];
+      if (sent && Date.now() - sent < 30 * 60000 && !bl) followWatch(host);   // resume after a reload
+    }
   }
   if (browse === mine) render();
 }
