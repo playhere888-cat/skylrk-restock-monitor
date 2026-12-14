@@ -37,6 +37,11 @@
   .btn { flex:1; text-align:center; text-decoration:none; padding:11px; border-radius:999px; font-size:15px; background:#fff; color:#111; border:1px solid #d7e2f5; font-weight:600; }
   .btn.buy { background:#111; color:#fff; border-color:#111; }
   .btn.disabled { background:#ccc; pointer-events:none; }
+  .btn.buy.split { display:flex; padding:0; overflow:hidden; }
+  .buy-go { flex:1; display:flex; align-items:center; justify-content:center; padding:11px; color:#fff; text-decoration:none; }
+  .buy-size { position:relative; display:flex; align-items:center; gap:6px; padding:0 16px; border-left:1px solid rgba(255,255,255,.28); color:#fff; white-space:nowrap; cursor:pointer; }
+  .buy-size .caret { font-size:11px; opacity:.8; }
+  .buy-size select { position:absolute; inset:0; width:100%; height:100%; opacity:0; font-size:16px; cursor:pointer; }
   .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
   .err { background:#ffe9e9; color:#900; border-radius:10px; padding:10px 12px; margin:10px 0; font-size:14px; }
 </style>
@@ -56,6 +61,7 @@
 <script>
 const RAW = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/";
 const STORE = "skylrk.com";
+const chosenSize = {}; // handle -> 使用者在「直接結帳」選的款式 id
 let onlyIn = false, query = "", lastData = null, loading = false, staleWarn = false;
 
 async function getJSON(url) {
@@ -176,7 +182,10 @@ function render() {
   if (!shown.length) { list.innerHTML = banner + `<p class="note">沒有符合的商品。</p>`; return; }
   list.innerHTML = banner + shown.map(c => {
     const url = `https://${STORE}/products/${c.handle}`;
-    const firstIn = c.rows.find(r => r.available);
+    const inRows = c.rows.filter(r => r.available);
+    const firstIn = inRows.find(r => String(r.id) === chosenSize[c.handle]) || inRows[0];
+    const shortLabel = r => esc(r.label.split(" / ").pop());
+    const qtyLabel = c.qty > 1 ? ` ×${c.qty}` : "";
     const prices = c.rows.map(r => r.price).filter(p => p > 0);
     const minPrice = prices.length ? Math.min(...prices) : 0;
     const priceRange = prices.length && Math.max(...prices) !== minPrice;
@@ -192,7 +201,14 @@ function render() {
       <div class="actions">
         <a class="btn" href="${url}">商品頁</a>
         ${firstIn
-          ? `<a class="btn buy" href="https://${STORE}/cart/${firstIn.id}:${c.qty}?checkout">${buyLabel}</a>`
+          ? (inRows.length > 1
+            ? `<div class="btn buy split">
+                <a class="buy-go" href="https://${STORE}/cart/${firstIn.id}:${c.qty}?checkout">直接結帳${qtyLabel}</a>
+                <label class="buy-size"><span>${shortLabel(firstIn)}</span><span class="caret">▼</span>
+                  <select class="buy-sel" data-handle="${esc(c.handle)}" aria-label="選擇結帳尺寸">${inRows.map(r => `<option value="${r.id}"${r.id === firstIn.id ? " selected" : ""}>${esc(r.label)}</option>`).join("")}</select>
+                </label>
+              </div>`
+            : `<a class="btn buy" href="https://${STORE}/cart/${firstIn.id}:${c.qty}?checkout">${buyLabel}</a>`)
           : `<span class="btn buy disabled" aria-disabled="true">直接結帳</span>`}
       </div>
     </section>`;
@@ -200,6 +216,11 @@ function render() {
   window.scrollTo(0, scrollY);
 }
 
+document.getElementById("list").addEventListener("change", e => {
+  if (!e.target.classList.contains("buy-sel")) return;
+  chosenSize[e.target.dataset.handle] = e.target.value;
+  render();
+});
 document.getElementById("q").addEventListener("input", e => { query = e.target.value; render(); });
 document.getElementById("onlyIn").addEventListener("click", e => { onlyIn = !onlyIn; e.target.classList.toggle("on", onlyIn); e.target.setAttribute("aria-pressed", String(onlyIn)); render(); });
 document.getElementById("refresh").addEventListener("click", load);
