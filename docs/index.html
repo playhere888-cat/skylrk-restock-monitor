@@ -152,6 +152,16 @@
         <input id="fZhSites" placeholder="shop.example.com" autocomplete="off" autocapitalize="none">
       </div>
       <div class="sec">
+        <h3>M&amp;N 填表書籤</h3>
+        <p class="hint">有些店的結帳頁不吃「直接結帳」帶的資料。在 Shopify 結帳頁點這個書籤，就把上面存的資料填進欄位（台灣網站填中文）；不會按任何按鈕、不碰信用卡，付款一樣自己按。<br>
+        <b>電腦</b>：先按「儲存」，再把下面的「M&amp;N 填表」拖到書籤列。<b>手機</b>：按「複製書籤」，隨便把一個網頁加入書籤，再編輯那個書籤，把網址整個換成剛複製的內容、名稱改成「M&amp;N 填表」。<br>
+        資料存在書籤裡，改了資料要重新拖一次；別存在別人的電腦。</p>
+        <div class="row">
+          <a class="btn buy" id="bmLink" href="#" draggable="true">M&amp;N 填表</a>
+          <button type="button" class="btn" id="bmCopy">複製書籤</button>
+        </div>
+      </div>
+      <div class="sec">
         <h3>測試</h3>
         <p class="hint">「演練結帳」會照上面的設定開一個有貨商品的結帳頁，不會付款，看完直接關掉即可。<br>「即時查庫存測試」檢查這個瀏覽器能不能直接向商店查庫存（之後做補貨通知要用）。</p>
         <div class="row">
@@ -954,9 +964,77 @@ function savePrefs() {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { say("這個瀏覽器不允許儲存（可能是無痕模式）。", true); return false; }
   picked = {};               // re-apply the size priority to every card
   markSetChip();
+  refreshBookmarklet();
   render();
   return true;
 }
+// ----- M&N 填表書籤：在 Shopify 結帳頁把收件資料填進欄位（只填、不送出）-----
+// Runs on the shop's page, so it must be self-contained; P = data baked in.
+function MN_FILL(P) {
+  const loc = location, host = loc.hostname.toLowerCase().replace(/^www\./, "");
+  const note = (t, bad) => { const d = document.createElement("div"); d.textContent = t;
+    d.style.cssText = "position:fixed;z-index:2147483647;left:50%;top:16px;transform:translateX(-50%);padding:10px 16px;border-radius:12px;font:600 14px system-ui,sans-serif;color:#fff;box-shadow:0 6px 20px rgba(0,0,0,.25);background:" + (bad ? "#b42318" : "#0a7d2c");
+    document.body.appendChild(d); setTimeout(() => d.remove(), 3500); };
+  if (!/\/checkouts?\b/.test(loc.pathname) && !document.querySelector("[name^='checkout[']")) { note("M&N 填表：請在 Shopify 結帳頁使用", true); return; }
+  const cur = String(window.Shopify?.currency?.active || window.Shopify?.Checkout?.currency || "").toUpperCase();
+  const zh = P.mode !== "email" && Object.keys(P.zh || {}).length &&
+    (host.endsWith(".tw") || cur === "TWD" || (P.zhSites || []).some(s => host === s || host.endsWith("." + s)));
+  const v = Object.assign({}, P.en, zh ? P.zh : {});
+  if (zh) v.country = "TW";
+  const want = P.mode === "email" ? { email: v.email } : v;
+  const FIELDS = { email: [/\bemail\b/, /^(email|checkout\[email\])$/], first_name: [/given-name/, /first_?name/i], last_name: [/family-name/, /last_?name/i],
+    address1: [/address-line1/, /address1/i], address2: [/address-line2/, /address2/i], city: [/address-level2/, /\bcity\b/i],
+    province: [/address-level1/, /province|zone/i], zip: [/postal-code/, /zip|postal/i], phone: [/\btel\b/, /phone/i] };
+  const setVal = (el, val) => {
+    const proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, val);
+    el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const fields = [...document.querySelectorAll("input,select")].filter(el =>
+    !/billing|cc-|card|password|search/i.test((el.autocomplete || "") + " " + (el.name || "") + " " + (el.id || "")) &&
+    !["hidden", "checkbox", "radio", "submit"].includes(el.type) && el.offsetParent !== null);
+  const findFor = k => fields.find(el => FIELDS[k][0].test(el.getAttribute("autocomplete") || "")) ||
+    fields.find(el => FIELDS[k][1].test(el.name || "") || FIELDS[k][1].test(el.id || ""));
+  let n = 0;
+  const country = want.country && fields.find(el => el.tagName === "SELECT" && /country/i.test((el.autocomplete || "") + (el.name || "") + (el.id || "")));
+  if (country) {
+    const o = [...country.options].find(o => o.value.toUpperCase() === String(want.country).toUpperCase() ||
+      o.text.trim().toLowerCase() === String(want.country).toLowerCase() || (/^(tw|taiwan|台灣|臺灣)$/i.test(want.country) && (o.value === "TW" || /台灣|臺灣|taiwan/i.test(o.text))));
+    if (o && country.value !== o.value) { setVal(country, o.value); n++; }
+  }
+  setTimeout(() => {                     // after the form re-renders for the country
+    for (const k of Object.keys(FIELDS)) {
+      if (!want[k]) continue;
+      const el = findFor(k);
+      if (!el || el.value === want[k]) continue;
+      if (el.tagName === "SELECT") {
+        const o = [...el.options].find(o => o.value === want[k] || o.text.trim() === want[k]);
+        if (!o) continue;
+        setVal(el, o.value);
+      } else setVal(el, want[k]);
+      n++;
+    }
+    note(n ? `M&N 已填入 ${n} 個欄位${zh ? "（中文資料）" : ""}，請檢查後自己付款` : "M&N：沒有找到要填的欄位（或已經填好了）", !n);
+  }, country ? 700 : 0);
+}
+function bookmarkletCode() {
+  const en = {}, zh = {};
+  for (const [k] of PROFILE_FIELDS) { const v = String(prefs.profile[k] || "").trim(); if (v) en[k] = v; }
+  for (const [k] of ZH_FIELDS) { const v = String(prefs.zh[k] || "").trim(); if (v) zh[k] = v; }
+  const data = { en, zh, zhSites: prefs.zhSites.map(x => String(x).toLowerCase().replace(/^www\./, "")), mode: prefs.mode };
+  return "javascript:" + encodeURIComponent(`(${MN_FILL.toString()})(${JSON.stringify(data)})`);
+}
+function refreshBookmarklet() {
+  const a = document.getElementById("bmLink");
+  a.href = bookmarkletCode();
+}
+document.getElementById("bmLink").addEventListener("click", e => { e.preventDefault(); say("請把這個按鈕「拖」到書籤列，在商店的結帳頁再點它。"); });
+document.getElementById("bmCopy").addEventListener("click", async () => {
+  if (!savePrefs()) return;
+  try { await navigator.clipboard.writeText(bookmarkletCode()); say("已複製書籤內容。新增一個書籤，把網址換成剛複製的內容即可。"); }
+  catch { prompt("複製下面整段，貼到書籤的網址：", bookmarkletCode()); }
+});
+
 function markSetChip() {
   const on = prefs.sizes.length || Object.keys(prefs.profile).length || Object.keys(prefs.zh).length;
   document.getElementById("openSet").classList.toggle("set", !!on);
@@ -1001,6 +1079,7 @@ document.getElementById("liveBtn").addEventListener("click", async () => {
   }
 });
 markSetChip();
+refreshBookmarklet();
 renderSites();
 load();
 setInterval(() => { if (!document.hidden) load(); }, 60000);
