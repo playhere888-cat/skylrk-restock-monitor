@@ -549,7 +549,7 @@ def _fetch_products_json(store, max_pages=5, currency=""):
 
 
 UPCOMING_HINTS = ("coming soon", "upcoming", "pre-order", "preorder", "pre order", "launching",
-                  "即將", "預購", "近日發售", "近日販売", "予約", "発売予定")
+                  "即將", "預購", "近日發售", "近日発売", "近日販売", "予約", "発売予定")
 
 
 def _cents(value):

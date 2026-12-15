@@ -721,7 +721,7 @@ function handleLink(text) {
 }
 // ----- 網站紀錄：瀏覽過的品牌網站，追蹤它們即將發售的商品（存在這個瀏覽器）-----
 const SITES_KEY = "mnbot.sites.v1";
-const SOON_HINTS = ["coming soon", "upcoming", "pre-order", "preorder", "pre order", "launching", "即將", "預購", "近日発売", "予約", "発売予定"];
+const SOON_HINTS = ["coming soon", "upcoming", "pre-order", "preorder", "pre order", "launching", "即將", "預購", "近日發售", "近日発売", "近日販売", "予約", "発売予定"];  // same as UPCOMING_HINTS in core.py
 let sites = (() => { try { const v = JSON.parse(localStorage.getItem(SITES_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } })();
 const siteSoon = {};   // site id -> upcoming items found on the last check
 function saveSites() { try { localStorage.setItem(SITES_KEY, JSON.stringify(sites)); } catch {} }
