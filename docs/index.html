@@ -507,8 +507,10 @@ function tileBuy(host, it) {
   const prio = prefs.sizes;
   const pick = prio.map(w => inV.find(v => v.title.split("/").some(p => sizeKey(p) === sizeKey(w)))).find(Boolean) || inV[0];
   const href = id => checkoutUrl([[id, 1]], host);
-  const sel = inV.length > 1
-    ? `<select class="sz" aria-label="尺寸">${inV.map(v => `<option value="${esc(href(v.id))}"${v === pick ? " selected" : ""}>${esc(v.title.split(" / ").pop())}</option>`).join("")}</select>` : "";
+  // Every size is listed so you can see the range; sold-out sizes are shown but cannot be picked.
+  const all = (it.vars || []).slice().sort((x, y) => variantSort({ label: x.title }, { label: y.title }));
+  const single = all.length === 1 && /^(單一款式|default title)$/i.test(all[0].title);
+  const sel = single ? "" : `<select class="sz" aria-label="尺寸">${all.map(v => `<option value="${esc(href(v.id))}"${v === pick ? " selected" : ""}${v.available ? "" : " disabled"}>${esc(v.title.split(" / ").pop())}${v.available ? "" : "（售完）"}</option>`).join("")}</select>`;
   return `<div class="buyrow">${sel}<a class="btn buy" href="${esc(href(pick.id))}">直接結帳</a></div>`;
 }
 
