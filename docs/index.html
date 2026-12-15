@@ -293,9 +293,15 @@ async function fetchExternal(key) {
     const j = await r.json();
     let img = j.featured_image || (j.images || [])[0] || "";
     if (img.startsWith("//")) img = "https:" + img;
-    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img,
-      rows: (j.variants || []).map(v => ({ label: v.title && v.title !== "Default Title" ? v.title : "單一款式",
-                                           id: String(v.id), price: v.price, available: !!v.available })) };
+    const rows = (j.variants || []).map(v => ({ label: v.title && v.title !== "Default Title" ? v.title : "單一款式",
+                                                id: String(v.id), price: v.price, available: !!v.available }));
+    const inNow = rows.some(r => r.available);
+    const tags = Array.isArray(j.tags) ? j.tags.join(" ") : String(j.tags || "");
+    const rec = sites.find(x => x.host === host);
+    const soon = !inNow && (SOON_HINTS.some(h => `${j.title} ${tags}`.toLowerCase().includes(h)) || !!rec?.soonSet?.includes(handle));
+    const prev = extCache[key];
+    if (prev?.ok && !prev.rows.some(r => r.available) && inNow) restockAlert(j.title || handle, key);
+    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img, rows, soon };
   } catch {
     const p = ghStore(host)?.cat.get(handle);
     extCache[key] = p ? { at: Date.now(), ok: true, gh: true, title: p.t || handle, img: fixImgW(p.img, 168),
@@ -308,6 +314,14 @@ async function refreshExternal() {
   if (!due.length) return false;
   await Promise.all(due.map(fetchExternal));
   return true;
+}
+// A quick-pick product came into stock while the page is open: toast + (if allowed) a system notification.
+function restockAlert(title, key) {
+  toast(`🔔 ${title} 有貨了！到快選直接結帳。`);
+  try {
+    if ("Notification" in window && Notification.permission === "granted") new Notification("M&N BOT：有貨了", { body: title, tag: key });
+    else if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  } catch {}
 }
 function saveQuick() { try { localStorage.setItem(QUICK_KEY, JSON.stringify(quick)); } catch {} }
 let toastTimer = null;
@@ -445,7 +459,7 @@ async function load() {
       const [host, handle] = key.split("/");
       const x = extCache[key] || {};
       const rows = (x.rows || []).slice().sort(variantSort);
-      cards.push({ handle: key, host, ext: true, extOk: x.ok, gh: !!x.gh, checking: !x.at, title: x.title || handle.replace(/-/g, " ").toUpperCase(),
+      cards.push({ handle: key, host, ext: true, extOk: x.ok, gh: !!x.gh, checking: !x.at, soon: !!x.soon, title: x.title || handle.replace(/-/g, " ").toUpperCase(),
         rows, inCount: rows.filter(r => r.available).length, quick: true, img: x.img || "", currency: "", qty: 1,
         tprio: [], sprio: [], search: (host + " " + handle).toLowerCase() });
     }
@@ -705,7 +719,10 @@ function handleLink(text) {
   if (host !== STORE) {
     const key = extKey(host, m[1].toLowerCase());
     if (!quick.includes(key)) { quick.unshift(key); saveQuick(); }
-    toast(`已加入快選（${host}），正在讀取庫存…`);
+    if (!sites.some(x => x.host === host)) {   // track the whole shop for upcoming products too
+      recordSite(host, "", "全部商品", `https://${u.host}/collections/all`); saveSites(); renderSites(); trackSites(true);
+    }
+    toast(`已加入快選（${host}），正在讀取庫存，並開始追蹤這家店的即將發售…`);
     showSoonView(false);
     load();
     return true;
@@ -732,8 +749,28 @@ const shopImg = src => {
   if (img.includes("cdn.shopify.com") || img.includes("/cdn/shop/")) img += (img.includes("?") ? "&" : "?") + "width=420";
   return img;
 };
+// The shop's own "coming soon / pre-order / launch" collections (same rule as core.py).
+const SOON_COL_RE = /coming[\s_-]*soon|upcoming|pre[\s_-]*order|launch|release|next[\s_-]*drop|drops?\b|即將|預購|預告|近日|予約|発売予定|新作予定/i;
+async function siteSoonHandles(host, rec) {
+  const out = new Set();
+  try {
+    if (!rec.soonCols || Date.now() - rec.soonCols.at > 864e5) {
+      let cols = [];
+      try {
+        const r = await fetch(`https://${host}/collections.json?limit=250`, { cache: "no-store" });
+        if (r.ok) cols = ((await r.json()).collections || []).filter(c => c.handle && SOON_COL_RE.test(`${c.title || ""} ${c.handle}`)).map(c => c.handle).slice(0, 5);
+      } catch {}
+      rec.soonCols = { at: Date.now(), cols };
+    }
+    await Promise.all(rec.soonCols.cols.map(async col => {
+      try { for (const p of await fetchSiteProducts(host, col)) out.add(p.handle); } catch {}
+    }));
+  } catch {}
+  rec.soonSet = [...out];
+  return out;
+}
 // products.json -> grid items; updates the site's first-seen / ever-in-stock memory to flag 即將發售.
-function itemsFromProducts(products, rec) {
+function itemsFromProducts(products, rec, soonSet = new Set(rec.soonSet || [])) {
   const now = new Date().toISOString();
   const first = !rec.seen;
   rec.seen = rec.seen || {};
@@ -753,7 +790,7 @@ function itemsFromProducts(products, rec) {
     const imgs = (p.images || []).slice(0, 6).map(x => shopImg(x?.src)).filter(Boolean);
     return { handle: p.handle, title: p.title || p.handle, img: imgs[0] || "", imgs, pub: p.published_at || p.created_at || "",
              price: prices.length ? Math.min(...prices) : Infinity, inCount: vs.filter(v => v.available).length, total: vs.length,
-             soon: !avail && (hint || (fresh && !ever.has(p.handle))),
+             soon: !avail && (soonSet.has(p.handle) || hint || (fresh && !ever.has(p.handle))),
              vars: vs.map(v => ({ id: String(v.id), title: v.title && v.title !== "Default Title" ? v.title : "單一款式", available: !!v.available })) };
   });
   for (const h of Object.keys(rec.seen)) if (!handles.has(h)) delete rec.seen[h];
@@ -854,7 +891,8 @@ async function trackSites(force) {
   lastTrack = Date.now();
   await Promise.all(sites.slice(0, 8).map(async rec => {
     try {
-      const items = itemsFromProducts(await fetchSiteProducts(rec.host, rec.col), rec);
+      const [prods, soonSet] = await Promise.all([fetchSiteProducts(rec.host, rec.col), siteSoonHandles(rec.host, rec)]);
+      const items = itemsFromProducts(prods, rec, soonSet);
       siteSoon[rec.id] = items.filter(it => it.soon).map(it => ({ ...it, host: rec.host }));
     } catch {  // this shop blocks the browser: use what the GitHub monitor read, if anything
       const g = ghStore(rec.host);
@@ -869,6 +907,12 @@ function extSoonCards() {
   const seenKeys = new Set();
   const out = [];
   const ghSoon = [...ghStores.values()].map(g => g.items.filter(it => it.soon).map(it => ({ ...it, host: g.domain })));
+  const quickSoon = quick.filter(k => k.includes("/") && extCache[k]?.soon).map(k => {
+    const [host, handle] = k.split("/"), x = extCache[k];
+    return [{ handle, host, title: x.title, img: x.img, pub: "", price: Math.min(...x.rows.map(r => r.price).filter(p => p > 0), Infinity),
+              vars: x.rows.map(r => ({ id: r.id, title: r.label, available: r.available })) }];
+  });
+  ghSoon.push(...quickSoon);
   for (const list of [...Object.values(siteSoon), ...ghSoon]) for (const it of list) {
     const key = it.host === STORE ? it.handle : extKey(it.host, it.handle);
     if (seenKeys.has(key) || (it.host === STORE && lastSoon.some(c => c.handle === it.handle))) continue;
@@ -896,7 +940,8 @@ async function openBrowse(host, u) {
   render();
   const mine = browse;
   try {
-    mine.items = itemsFromProducts(await fetchSiteProducts(host, col ? col[1] : ""), rec);
+    const [prods, soonSet] = await Promise.all([fetchSiteProducts(host, col ? col[1] : ""), siteSoonHandles(host, rec)]);
+    mine.items = itemsFromProducts(prods, rec, soonSet);
     if (diag[hostKey(host)]) logDiag(host, `網頁直接讀取成功（${mine.items.length} 件）。`, "");
     siteSoon[rec.id] = mine.items.filter(it => it.soon).map(it => ({ ...it, host }));
     saveSites(); renderSites();

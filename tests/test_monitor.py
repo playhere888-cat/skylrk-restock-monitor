@@ -830,6 +830,53 @@ class SitemapAndRelayTests(unittest.TestCase):
             core.relay_sync(cfg, state, "nope", opener=opener)
 
 
+REAL_UPCOMING = core.upcoming_collection_handles
+
+
+def setUpModule():
+    # check_once looks up the shop's "coming soon" collections over the network;
+    # tests that are not about it get "none" (offline and fast).
+    core.upcoming_collection_handles = lambda store, state, **k: set()
+
+
+def tearDownModule():
+    core.upcoming_collection_handles = REAL_UPCOMING
+
+
+class UpcomingCollectionTests(unittest.TestCase):
+    def _fetch(self, calls):
+        def f(url):
+            calls.append(url)
+            if url.endswith("/collections.json?limit=250"):
+                return {"collections": [{"handle": "all", "title": "All"}, {"handle": "coming-soon", "title": "Coming Soon"},
+                                        {"handle": "fw26", "title": "近日発売予定"}, {"handle": "tees", "title": "Tees"}]}
+            return {"products": [{"handle": "jacket" if "coming-soon" in url else "boot"}]}
+        return f
+
+    def test_finds_upcoming_collections_and_their_products(self):
+        calls, state = [], {}
+        hs = REAL_UPCOMING("s.com", state, now=1000, fetch=self._fetch(calls))
+        self.assertEqual(hs, {"jacket", "boot"})
+        self.assertEqual(state["_soon_cols"]["cols"], ["coming-soon", "fw26"])
+        calls.clear()
+        REAL_UPCOMING("s.com", state, now=2000, fetch=self._fetch(calls))
+        self.assertFalse(any(u.endswith("collections.json?limit=250") for u in calls), "collection list cached for a day")
+
+    def test_missing_collections_json_is_fine(self):
+        def boom(url):
+            raise urllib.error.HTTPError(url, 404, "x", {}, None)
+        state = {}
+        self.assertEqual(REAL_UPCOMING("s.com", state, now=1, fetch=boom), set())
+        self.assertEqual(state["_soon_cols"]["cols"], [])
+
+    def test_product_in_upcoming_collection_is_soon_even_if_old(self):
+        state = {}
+        cat = [{"handle": "jacket", "title": "Jacket", "variants": [{"id": 1, "available": False}]},
+               {"handle": "tee", "title": "Tee", "variants": [{"id": 2, "available": False}]}]
+        core.catalog_snapshot(cat, state, "2026-12-01T00:00:00+00:00", soon_handles={"jacket"})
+        self.assertEqual([e.get("soon", False) for e in state["_catalog"]], [True, False])
+
+
 class WebWatchTests(unittest.TestCase):
     def _cfg(self):
         return core.migrate_config({"version": 2, "stores": [{"id": "skylrk", "domain": "skylrk.com", "targets": []}]})

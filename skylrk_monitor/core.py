@@ -568,7 +568,44 @@ def upcoming_hint(product):
     return any(h in text for h in UPCOMING_HINTS)
 
 
-def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
+# Collections a shop uses for not-yet-released products (title or handle).
+UPCOMING_COLLECTION_RE = re.compile(
+    r"coming[\s_-]*soon|upcoming|pre[\s_-]*order|launch|release|next[\s_-]*drop|drops?\b|即將|預購|預告|近日|予約|発売予定|新作予定",
+    re.I)
+
+
+def find_upcoming_collections(store, fetch=None):
+    """Handles of the shop's own "coming soon / pre-order / launch" collections."""
+    fetch = fetch or (lambda u: _fetch_json(u, retries=1))
+    cols = fetch(f"https://{store}/collections.json?limit=250").get("collections") or []
+    return [c["handle"] for c in cols if c.get("handle") and
+            UPCOMING_COLLECTION_RE.search(f"{c.get('title') or ''} {c['handle']}")][:5]
+
+
+def upcoming_collection_handles(store, state, now=None, fetch=None, refresh=86400):
+    """Product handles listed in the shop's upcoming collections. The list of
+    collections is looked up once a day (state["_soon_cols"]); their products
+    every round. Errors just mean "none": most shops have no such collection."""
+    fetch = fetch or (lambda u: _fetch_json(u, retries=1))
+    now = time.time() if now is None else now
+    info = state.get("_soon_cols") if isinstance(state.get("_soon_cols"), dict) else {}
+    if "at" not in info or now - float(info["at"]) > refresh:
+        try:
+            info = {"at": now, "cols": find_upcoming_collections(store, fetch)}
+        except Exception:  # noqa: BLE001 - /collections.json blocked or missing
+            info = {"at": now, "cols": []}
+        state["_soon_cols"] = info
+    handles = set()
+    for col in info.get("cols") or []:
+        try:
+            data = fetch(f"https://{store}/collections/{col}/products.json?limit=250")
+        except Exception:  # noqa: BLE001
+            continue
+        handles.update(p.get("handle") for p in data.get("products") or [] if p.get("handle"))
+    return handles
+
+
+def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300, soon_handles=()):
     """Compact copy of the public catalog for the web page (quick picks by
     pasted link, 即將發售 tab). A sold-out product is flagged "soon" when the
     shop labels it (coming soon / pre-order / 即將…), or when it appeared in
@@ -607,7 +644,7 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300):
                 recent = (now - datetime.fromisoformat(first)).days <= recent_days
             except (TypeError, ValueError):
                 pass
-        if not avail and (upcoming_hint(p) or (recent and h not in ever)):
+        if not avail and (h in soon_handles or upcoming_hint(p) or (recent and h not in ever)):
             entry["soon"] = True
         snap.append(entry)
     handles = {e["h"] for e in snap} | {p.get("handle") for p in catalog if p.get("_stub") and p.get("handle")}
@@ -1204,7 +1241,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             current = set(handles)
             state["_known_products"] = sorted(current)
             state["_auto_handles"] = [h for h in auto if h in current]
-        catalog_snapshot(catalog, state, now)
+        catalog_snapshot(catalog, state, now, soon_handles=upcoming_collection_handles(store, state))
 
     config_handles = {t["handle"] for t in config["targets"]}
     effective_targets = list(config["targets"]) + [
