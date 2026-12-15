@@ -180,7 +180,7 @@
 <div class="sites" id="sites" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>
 <main id="list"><p class="note">載入庫存中…</p></main>
-<p class="note">資料由 GitHub 監測機器人每 5 分鐘更新；補貨、上新與降價會即時通知 Discord / Telegram。<br>在手機瀏覽器選「加入主畫面」可當 App 使用。</p>
+<p class="note">資料由 GitHub 監測機器人更新（GitHub 排程實際約 1～2 小時一次）；要即時監測與自動開結帳請用桌面程式。補貨、上新與降價會通知 Discord / Telegram。<br>在手機瀏覽器選「加入主畫面」可當 App 使用。</p>
 <script>
 const RAW = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/";
 const STORE = "skylrk.com";
@@ -462,9 +462,9 @@ async function load() {
     document.getElementById("updated").textContent = latestDate.toLocaleString("zh-TW", { hour12: false });
     const ageMin = Math.floor((Date.now() - latestDate.getTime()) / 60000);
     const dot = document.getElementById("dot"), age = document.getElementById("age");
-    if (ageMin > 15) {
+    if (ageMin > 180) {   // GitHub runs the 5-minute schedule only every 1-2 hours in practice
       dot.classList.add("stale");
-      age.textContent = `（已 ${ageMin} 分鐘未更新，庫存可能已變）`;
+      age.textContent = `（已 ${ageMin >= 120 ? Math.floor(ageMin / 60) + " 小時" : ageMin + " 分鐘"}未更新，庫存可能已變）`;
     } else {
       dot.classList.remove("stale");
       age.textContent = "";
@@ -1075,7 +1075,7 @@ document.getElementById("liveBtn").addEventListener("click", async () => {
     const n = (j.variants || []).filter(v => v.available).length;
     say(`✅ 可以直接查（${Math.round(performance.now() - t0)} 毫秒，${j.title}：${n} 款有貨）。之後可以做「補貨跳通知」和「發售倒數」，請截圖這段給我。`);
   } catch (e) {
-    say(`❌ 這個瀏覽器不能直接向商店查庫存（${e.message || e}）。網頁版就維持 GitHub 每 5 分鐘的資料，即時功能請用桌面程式。請截圖這段給我。`, true);
+    say(`❌ 這個瀏覽器不能直接向商店查庫存（${e.message || e}）。網頁版就維持 GitHub 監測的資料（約 1～2 小時更新），即時功能請用桌面程式。請截圖這段給我。`, true);
   }
 });
 markSetChip();
