@@ -772,6 +772,7 @@ async function siteSoonHandles(host, rec) {
   return out;
 }
 // products.json -> grid items; updates the site's first-seen / ever-in-stock memory to flag 即將發售.
+const SOON_GUESS_DAYS = 3;
 function itemsFromProducts(products, rec, soonSet = new Set(rec.soonSet || [])) {
   const now = new Date().toISOString();
   const first = !rec.seen;
@@ -787,7 +788,11 @@ function itemsFromProducts(products, rec, soonSet = new Set(rec.soonSet || [])) 
     const seenAt = rec.seen[p.handle];
     const tags = Array.isArray(p.tags) ? p.tags.join(" ") : String(p.tags || "");
     const hint = SOON_HINTS.some(h => (p.title + " " + tags).toLowerCase().includes(h));
-    const fresh = seenAt !== "baseline" && (Date.now() - Date.parse(seenAt)) < 45 * 864e5;
+    // Only guess "upcoming" for pages published (and first seen) in the last few days:
+    // an older page never seen in stock is far more likely already sold out (e.g. Kith drops).
+    const pubAt = Date.parse(p.published_at || p.created_at || "");
+    const fresh = seenAt !== "baseline" && (Date.now() - Date.parse(seenAt)) < SOON_GUESS_DAYS * 864e5
+                  && (isNaN(pubAt) || Date.now() - pubAt < SOON_GUESS_DAYS * 864e5);
     const prices = vs.map(v => Math.round(parseFloat(v.price) * 100)).filter(x => x > 0);
     const imgs = (p.images || []).slice(0, 6).map(x => shopImg(x?.src)).filter(Boolean);
     return { handle: p.handle, title: p.title || p.handle, img: imgs[0] || "", imgs, pub: p.published_at || p.created_at || "",

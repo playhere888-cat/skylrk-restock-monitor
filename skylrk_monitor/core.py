@@ -605,12 +605,29 @@ def upcoming_collection_handles(store, state, now=None, fetch=None, refresh=8640
     return handles
 
 
-def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300, soon_handles=()):
+# A sold-out product with no "coming soon" label is only guessed as upcoming
+# for this many days after it was published (and first seen). Shops such as
+# Kith publish the page on release day and sell out in minutes, so an older
+# page that was never seen in stock is far more likely sold out than upcoming.
+SOON_GUESS_DAYS = 3
+
+
+def _iso_age_days(now, value):
+    try:
+        t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return (now - t).total_seconds() / 86400
+
+
+def catalog_snapshot(catalog, state, now_iso, recent_days=SOON_GUESS_DAYS, limit=300, soon_handles=()):
     """Compact copy of the public catalog for the web page (quick picks by
     pasted link, 即將發售 tab). A sold-out product is flagged "soon" when the
-    shop labels it (coming soon / pre-order / 即將…), or when it appeared in
-    the catalog after monitoring started (within `recent_days`) and has never
-    been seen in stock. Products already listed when monitoring started are
+    shop labels it (coming soon / pre-order / 即將…) or lists it in an upcoming
+    collection, or when it appeared in the catalog after monitoring started,
+    was published within `recent_days`, and has never been seen in stock. Products already listed when monitoring started are
     never guessed as upcoming: they may simply be sold out."""
     try:
         now = datetime.fromisoformat(now_iso)
@@ -640,10 +657,10 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=45, limit=300, soon_ha
                        for v in vs[:40]]}
         recent = False
         if first != "baseline":
-            try:
-                recent = (now - datetime.fromisoformat(first)).days <= recent_days
-            except (TypeError, ValueError):
-                pass
+            seen_age = _iso_age_days(now, first)
+            pub_age = _iso_age_days(now, pub) if pub else None
+            recent = (seen_age is not None and seen_age <= recent_days
+                      and (pub_age is None or pub_age <= recent_days))
         if not avail and (h in soon_handles or upcoming_hint(p) or (recent and h not in ever)):
             entry["soon"] = True
         snap.append(entry)
@@ -754,7 +771,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 

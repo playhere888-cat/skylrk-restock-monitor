@@ -665,7 +665,7 @@ class CatalogSnapshotTests(unittest.TestCase):
     def test_soon_flags_and_ever_in_stock(self):
         now = "2026-12-14T00:00:00+00:00"
         cat = [
-            {"handle": "new-tee", "title": "TEE", "published_at": "2026-12-10T10:00:00-05:00",
+            {"handle": "new-tee", "title": "TEE", "published_at": "2026-12-12T10:00:00-05:00",
              "images": [{"src": "//cdn/x.jpg"}], "variants": [{"id": 1, "title": "M", "available": False, "price": "45.00"}]},
             {"handle": "old-cap", "title": "CAP", "published_at": "2025-01-01T00:00:00Z",
              "variants": [{"id": 2, "title": "OS", "available": False, "price": "30"}]},
@@ -681,7 +681,7 @@ class CatalogSnapshotTests(unittest.TestCase):
         snap = core.catalog_snapshot(cat, state, now)        # new-tee appears later
         soon = {e["h"] for e in snap if e.get("soon")}
         self.assertEqual(soon, {"new-tee", "tagged"}, "new listing never in stock, or labelled by the shop")
-        later = core.catalog_snapshot(cat, state, "2027-03-01T00:00:00+00:00")
+        later = core.catalog_snapshot(cat, state, "2026-12-16T00:00:00+00:00")
         self.assertNotIn("new-tee", {e["h"] for e in later if e.get("soon")}, "stale after recent_days")
         self.assertEqual(snap[0]["v"], [[1, "M", False, 4500]])
         self.assertEqual(snap[0]["img"], "//cdn/x.jpg")
@@ -689,6 +689,19 @@ class CatalogSnapshotTests(unittest.TestCase):
         cat[3]["variants"][0]["available"] = False      # sold out after being on sale
         snap = core.catalog_snapshot(cat, state, now)
         self.assertNotIn("live", {e["h"] for e in snap if e.get("soon")}, "a sold-out release is not 'upcoming'")
+
+    def test_old_page_never_in_stock_is_not_upcoming(self):
+        # Kith-style drop: page published 12/8, sold out within minutes, first
+        # read on 12/14 -> it is sold out, not "upcoming".
+        state = {}
+        core.catalog_snapshot([], state, "2026-12-01T00:00:00+00:00")
+        jacket = {"handle": "bomber", "title": "Bomber Jacket", "published_at": "2026-12-08T11:00:00-05:00",
+                  "variants": [{"id": 1, "title": "M", "available": False, "price": "400"}]}
+        snap = core.catalog_snapshot([jacket], state, "2026-12-14T00:00:00+00:00")
+        self.assertFalse(snap[0].get("soon"))
+        jacket["published_at"] = "2026-12-13T11:00:00-05:00"
+        snap = core.catalog_snapshot([jacket], state, "2026-12-14T00:00:00+00:00")
+        self.assertTrue(snap[0].get("soon"), "just published, never in stock -> upcoming")
 
     def test_check_once_stores_snapshot(self):
         orig = (core.fetch_catalog, core.fetch_product_json)
