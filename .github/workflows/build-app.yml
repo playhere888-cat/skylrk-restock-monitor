@@ -91,7 +91,9 @@ jobs:
           if [ "$OS" = "windows-latest" ]; then
             (cd dist && zip -r "$ASSET" . 2>/dev/null) || powershell -Command "Compress-Archive -Path dist/* -DestinationPath $NAME -Force"
           else
-            (cd dist && zip -r "$ASSET" .)
+            # Ship only the .app bundle; the bare RestockRadar binary that
+            # PyInstaller also leaves in dist/ just confuses Mac users.
+            ditto -c -k --keepParent dist/RestockRadar.app "$ASSET"
           fi
           gh release create desktop-v1 --title "Restock Radar 桌面程式" --notes "Restock Radar：任何 Shopify 商店的補貨／上新／降價監測。下載對應系統的 zip，解壓後執行；在「設定」新增商店與通知（Discord / Telegram）。" 2>/dev/null || true
           gh release upload desktop-v1 "$ASSET" --clobber
