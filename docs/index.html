@@ -125,6 +125,25 @@
   .sheet .msg.bad { color:#b42318; }
   .sheet .foot { display:flex; gap:8px; padding:12px 18px 16px; border-top:1px solid #eef2f8; }
   .sheet button.btn { cursor:pointer; font-family:inherit; }
+
+  /* BAPE x LISA 首要區塊 */
+  .bape { padding:8px 12px 4px; max-width:760px; margin:0 auto; }
+  .bape .bape-head { background:rgba(255,255,255,.94); border-radius:22px; padding:16px; box-shadow:0 6px 18px rgba(70,100,160,.18); margin:6px 0 12px; }
+  .bape h2 { margin:0; font-size:24px; font-weight:800; letter-spacing:.02em; color:#14202e; }
+  .bape h2 .pink { color:#e5488c; }
+  .bape .bape-sub { font-size:13px; color:#5a6b80; margin-top:6px; line-height:1.5; }
+  .bape .bape-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; }
+  .bape .bape-badge { display:inline-block; font-size:12px; font-weight:700; border-radius:999px; padding:5px 11px; background:#ffe3ef; color:#c2185b; }
+  .bape .bape-link { display:inline-block; font-size:13px; font-weight:700; border-radius:999px; padding:6px 13px; background:#111; color:#fff; text-decoration:none; }
+  .bape .bape-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(158px, 1fr)); gap:10px; }
+  @media (max-width:420px) { .bape .bape-grid { grid-template-columns:repeat(2, 1fr); } .bape h2 { font-size:21px; } }
+  .bape .bape-tile { background:rgba(255,255,255,.96); border-radius:18px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 4px 12px rgba(70,100,160,.14); text-decoration:none; }
+  .bape .bape-tile .pic { aspect-ratio:1/1; background:#fdf0f5; }
+  .bape .bape-tile .pic img { width:100%; height:100%; object-fit:cover; display:block; }
+  .bape .bape-tile .t { padding:9px 11px 11px; }
+  .bape .bape-tile .name { color:#14202e; font-weight:700; font-size:13px; line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .bape .bape-tile .meta2 { font-size:12px; color:#5a6b80; margin-top:4px; }
+  .bape .bape-tile .price { font-size:14px; font-weight:800; color:#c2185b; margin-top:3px; }
 </style>
 </head>
 <body>
@@ -132,6 +151,31 @@
   <h1>M&amp;N BOT</h1>
   <div class="sub"><span class="dot" id="dot">●</span> RESTOCK MONITOR　資料時間 <span id="updated">載入中…</span><span class="age" id="age"></span></div>
 </header>
+<section class="bape" aria-label="BAPE × LISA 系列">
+  <div class="bape-head">
+    <h2>BAPE® × <span class="pink">LISA</span> 系列</h2>
+    <div class="bape-sub">2026/12/19 日本 BAPE.COM＋門市發售・台灣台北仁愛門市實體</div>
+    <div class="bape-row">
+      <span class="bape-badge">即將上架・守望中（60 秒掃描）</span>
+      <a class="bape-link" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener">官方特輯頁</a>
+    </div>
+  </div>
+  <div class="bape-grid">
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="LISA COLLEGE CROPPED TEE" src="https://i.shgcdn.com/9993867b-3c3b-4500-bcbc-955b2f8ec3c5/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">LISA COLLEGE CROPPED TEE</span><div class="meta2">白 / 黑・含稅</div><div class="price">¥14,300</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO LISA ON APE HEAD TEE" src="https://i.shgcdn.com/d0b25386-7b2b-4319-ae44-1a86243a349a/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO LISA ON APE HEAD TEE</span><div class="meta2">白 / 黑・含稅</div><div class="price">¥14,300</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="BABY LISA TEE" src="https://i.shgcdn.com/ff017be1-f73b-4ad3-aa28-7b01c1c9668c/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">BABY LISA TEE</span><div class="meta2">白 / 黑・含稅</div><div class="price">¥14,300</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="SOCCER CROPPED LONG SLEEVE TEE" src="https://i.shgcdn.com/8ad243aa-af0e-425f-bde5-8f6e1e7cc398/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">SOCCER CROPPED LONG SLEEVE TEE</span><div class="meta2">白・含稅</div><div class="price">¥33,000</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CROCHET LISA SHARK FULL ZIP HOODIE" src="https://i.shgcdn.com/f83345fe-4cf3-4827-91e1-67fa5b308559/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CROCHET LISA SHARK FULL ZIP HOODIE</span><div class="meta2">粉紅・含稅</div><div class="price">¥55,000</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO LISA SHARK CROPPED FULL ZIP HOODIE" src="https://i.shgcdn.com/9f3961e2-7f09-43b6-98b5-92aa467b0e7c/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO LISA SHARK CROPPED FULL ZIP HOODIE</span><div class="meta2">粉紅・含稅</div><div class="price">¥52,800</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO DROP SHOULDER SWEATSHIRT" src="https://i.shgcdn.com/ddc4740c-0ae3-4b00-98f1-1c25084ce484/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO DROP SHOULDER SWEATSHIRT</span><div class="meta2">粉紅・含稅</div><div class="price">¥41,800</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO SWEAT PANTS" src="https://i.shgcdn.com/0957c3ad-8c3f-4e93-876f-08ef01b048d5/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO SWEAT PANTS</span><div class="meta2">粉紅・含稅</div><div class="price">¥35,200</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO LISA COLLEGE MESH CAP" src="https://i.shgcdn.com/cdd43258-304c-43a8-aa2b-3e370508c6a4/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO LISA COLLEGE MESH CAP</span><div class="meta2">粉紅・含稅</div><div class="price">¥16,500</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO BANDANA" src="https://i.shgcdn.com/9a4e70de-b335-43ac-a1bd-c5d43f092a74/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO BANDANA</span><div class="meta2">粉紅・含稅</div><div class="price">¥5,500</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO BABY LISA PLUSH BACKPACK" src="https://i.shgcdn.com/d7ddf320-36fb-490a-9547-e70b2ffdf78c/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO BABY LISA PLUSH BACKPACK</span><div class="meta2">粉紅・含稅</div><div class="price">¥38,500</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="CAMO HOODIE BABY LISA PLUSH KEYCHAIN" src="https://i.shgcdn.com/bd7b4f32-72a2-4579-a8b2-54682f9be906/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">CAMO HOODIE BABY LISA PLUSH KEYCHAIN</span><div class="meta2">粉紅・含稅</div><div class="price">¥8,800</div></span></a>
+    <a class="bape-tile" href="https://zh-tw.jp.bape.com/blogs/news/lisa-2026" target="_blank" rel="noopener"><span class="pic"><img loading="lazy" alt="BABY LISA KEYCHAIN" src="https://i.shgcdn.com/92224f82-a6a0-45b1-aed4-9366b5f30e37/-/format/auto/-/quality/normal/"></span><span class="t"><span class="name">BABY LISA KEYCHAIN</span><div class="meta2">粉紅・含稅</div><div class="price">¥4,400</div></span></a>
+  </div>
+</section>
 <div class="toolbar">
   <input type="search" id="q" placeholder="搜尋，或貼上商品網址" aria-label="搜尋商品或貼上商品網址">
   <button class="chip" id="soonBtn" aria-pressed="false">即將發售</button>
