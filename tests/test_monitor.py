@@ -844,16 +844,25 @@ class SitemapAndRelayTests(unittest.TestCase):
 
 
 REAL_UPCOMING = core.upcoming_collection_handles
+REAL_FETCH_COLLECTIONS = core.fetch_collections
+REAL_FETCH_SITEMAP = core.fetch_sitemap_handles
 
 
 def setUpModule():
-    # check_once looks up the shop's "coming soon" collections over the network;
-    # tests that are not about it get "none" (offline and fast).
+    # check_once looks up the shop's "coming soon" collections and runs the
+    # upcoming precursor scan (collections + sitemap) over the network;
+    # tests that are not about it get "none" (offline and fast). Without
+    # this, fake test stores hit the real network and precursor events
+    # leak into unrelated assertions (desktop build test step, 2026-12-18).
     core.upcoming_collection_handles = lambda store, state, **k: set()
+    core.fetch_collections = lambda store: []
+    core.fetch_sitemap_handles = lambda store: set()
 
 
 def tearDownModule():
     core.upcoming_collection_handles = REAL_UPCOMING
+    core.fetch_collections = REAL_FETCH_COLLECTIONS
+    core.fetch_sitemap_handles = REAL_FETCH_SITEMAP
 
 
 class UpcomingCollectionTests(unittest.TestCase):
@@ -888,6 +897,32 @@ class UpcomingCollectionTests(unittest.TestCase):
                {"handle": "tee", "title": "Tee", "variants": [{"id": 2, "available": False}]}]
         core.catalog_snapshot(cat, state, "2026-12-01T00:00:00+00:00", soon_handles={"jacket"})
         self.assertEqual([e.get("soon", False) for e in state["_catalog"]], [True, False])
+
+
+class UpcomingPrecursorTests(unittest.TestCase):
+    def test_new_collection_and_sitemap_handle_alert_once(self):
+        orig = (core.fetch_catalog, core.fetch_product_json, core._queue_alert,
+                core.fetch_collections, core.fetch_sitemap_handles)
+        sent = []
+        cols = [{"handle": "all", "title": "All"}]
+        core.fetch_catalog = lambda store, **k: [{"handle": "a", "title": "A", "variants": []}]
+        core.fetch_product_json = lambda *a, **k: {"title": "A", "variants": []}
+        core._queue_alert = lambda state, payload, *a, **k: sent.append(payload)
+        core.fetch_collections = lambda store: cols
+        core.fetch_sitemap_handles = lambda store: {"a", "secret-drop"}
+        try:
+            cfg = {"store": "s.com", "targets": []}
+            state = core.check_once(cfg, {}, "", log=lambda *a: None)
+            # sitemap-only handle alerts on first sight; collections baseline silently
+            self.assertEqual([x["handle"] for x in sent], ["secret-drop"])
+            cols.append({"handle": "fw26", "title": "FW26"})
+            state = core.check_once(cfg, state, "", log=lambda *a: None)
+            self.assertEqual([x["handle"] for x in sent], ["secret-drop", "fw26"])
+            core.check_once(cfg, state, "", log=lambda *a: None)
+            self.assertEqual(len(sent), 2, "precursors dedupe, no repeat alerts")
+        finally:
+            (core.fetch_catalog, core.fetch_product_json, core._queue_alert,
+             core.fetch_collections, core.fetch_sitemap_handles) = orig
 
 
 class WebWatchTests(unittest.TestCase):
