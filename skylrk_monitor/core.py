@@ -605,6 +605,32 @@ def upcoming_collection_handles(store, state, now=None, fetch=None, refresh=8640
     return handles
 
 
+def fetch_collections(store):
+    """All store collections (/collections.json): [{handle, title, ...}].
+
+    Raises on non-Shopify / blocked stores; callers log and skip."""
+    data = _fetch_json(f"https://{store}/collections.json?limit=250", retries=2)
+    cols = data.get("collections") if isinstance(data, dict) else None
+    if not isinstance(cols, list):
+        raise ValueError("collections.json: unexpected shape (not Shopify?)")
+    return cols
+
+
+def fetch_sitemap_handles(store):
+    """Product handles listed in the sitemap (often before the catalog)."""
+    index = _fetch_text(f"https://{store}/sitemap.xml")
+    handles = set()
+    for url in re.findall(r"<loc>\s*([^<]+?)\s*</loc>", index):
+        if "sitemap_products" not in url:
+            continue
+        body = _fetch_text(html.unescape(url.strip()))
+        for loc in re.findall(r"<loc>\s*([^<]+?)\s*</loc>", body):
+            m = re.search(r"/products/([^/?#<\s]+)", loc)
+            if m:
+                handles.add(urllib.parse.unquote(m.group(1)))
+    return handles
+
+
 # A sold-out product with no "coming soon" label is only guessed as upcoming
 # for this many days after it was published (and first seen). Shops such as
 # Kith publish the page on release day and sell out in minutes, so an older
@@ -833,6 +859,15 @@ def _price_payload(store, product, variant, old_price, currency="", label=None, 
     return p
 
 
+def _upcoming_payload(store, title, handle, url, reason):
+    """即將上新前兆推播 payload (kind="upcoming"); not a restock alert."""
+    return {
+        "kind": "upcoming", "store": store, "handle": handle,
+        "title": title or handle, "url": url, "reason": reason,
+        "attempts": 0, "next_retry": 0, "queued_at": time.time(),
+    }
+
+
 def price_change_wanted(mode, old, new):
     """mode: 'drop' (default) | 'any' | 'off'. Ignores sub-1% jitter."""
     if mode == "off" or not isinstance(old, int) or not isinstance(new, int) or old <= 0 or old == new:
@@ -878,6 +913,21 @@ def _send_payload(webhook_url, p):
                 {"name": "款式", "value": p["label"], "inline": True},
                 {"name": "庫存", "value": "有貨" if p.get("available") else "缺貨", "inline": True},
                 {"name": "網站", "value": product_url, "inline": False},
+            ],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    elif p["kind"] == "upcoming":
+        embed = {
+            "title": f"即將上新前兆　{store}",
+            "url": p["url"],
+            "description": (f"[{p['title']}]({p['url']})\n"
+                            "這是上新前兆，還不是補貨、也還不能買；"
+                            "正式上架後會再發上新通知。"),
+            "color": 0x9B59B6,
+            "fields": [
+                {"name": "訊號", "value": p["reason"], "inline": False},
+                {"name": "連結", "value": p["url"], "inline": False},
+                {"name": "手機監測網頁", "value": DASHBOARD_URL, "inline": False},
             ],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -976,6 +1026,11 @@ def _telegram_text(p):
                  f"款式：{_esc(p['label'])}", f"價格：{_esc(old_text)} → <b>{_esc(price_text)}</b>",
                  "目前" + ("有貨" if p.get("available") else "缺貨")]
         buttons = [("商品頁", product_url)] + ([("直接結帳", cart_url)] if p.get("available") else [])
+    elif p["kind"] == "upcoming":
+        lines = [f"🟣 <b>即將上新前兆</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
+                 f"訊號：{_esc(p['reason'])}",
+                 "這是上新前兆，還不是補貨、也還不能買；正式上架後會再發上新通知。"]
+        buttons = [("看連結", p["url"])]
     else:
         product_url = f"https://{store}/products/{p['handle']}"
         stock = f"有貨 {p['avail']}/{p['total']} 款式" if p.get("total") else "尚無款式資訊"
@@ -1259,6 +1314,68 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             state["_known_products"] = sorted(current)
             state["_auto_handles"] = [h for h in auto if h in current]
         catalog_snapshot(catalog, state, now, soon_handles=upcoming_collection_handles(store, state))
+
+    # --- upcoming （即將上新） precursor scan ---
+    # New collections (a new drop usually gets one first) and sitemap-only
+    # product handles (listed before they reach the catalog) are pushed as
+    # precursors, deduped in this store's state bucket. First collections
+    # sighting baselines silently, mirroring the catalog baseline above.
+    # Non-Shopify / blocked stores just log and skip; never crash or alert.
+    if watch_new:
+        alert_upcoming = config.get("alert_new", True) is not False
+        try:
+            collections = fetch_collections(store)
+        except Exception as e:  # noqa: BLE001
+            log(f"  ! collections fetch failed: {e}")
+            collections = None
+        if collections is not None:
+            col_handles = [c.get("handle") for c in collections if c.get("handle")]
+            known_cols = state.get("_known_collections")
+            if known_cols is None:
+                state["_known_collections"] = sorted(set(col_handles))
+                log(f"  -> collections baseline recorded ({len(col_handles)} collections)")
+            else:
+                for c in collections:
+                    h = c.get("handle")
+                    if not h or h in known_cols:
+                        continue
+                    title = c.get("title") or h
+                    keyword = bool(UPCOMING_COLLECTION_RE.search(f"{title} {h}")) or \
+                        any(hint in f"{title} {h}".lower() for hint in UPCOMING_HINTS)
+                    reason = (f"出現即將上新關鍵字的 collection「{title}」" if keyword
+                              else f"商店新增 collection「{title}」，可能是新一波上新的前兆")
+                    log(f"  -> 即將上新前兆! collection {title} ({h})")
+                    log(f"UPCOMING_EVENT {store} collection {h} {title}")
+                    _event("upcoming", handle=h, title=title, signal="collection")
+                    if alert_upcoming:
+                        _queue_alert(state, _upcoming_payload(
+                            store, title, h, f"https://{store}/collections/{h}", reason),
+                            webhook_url, telegram)
+                # Prune vanished collections so a removed-then-recreated
+                # one alerts again instead of being remembered forever.
+                state["_known_collections"] = sorted(set(col_handles))
+        if catalog:
+            try:
+                sitemap_handles = fetch_sitemap_handles(store)
+            except Exception as e:  # noqa: BLE001
+                log(f"  ! sitemap fetch failed: {e}")
+                sitemap_handles = None
+            if sitemap_handles is not None:
+                catalog_handles = {p.get("handle") for p in catalog}
+                alerted = set(state.get("_sitemap_alerted", []))
+                for h in sorted(sitemap_handles - catalog_handles - alerted):
+                    log(f"  -> 即將上新前兆! sitemap 已有、目錄未上架：{h}")
+                    log(f"UPCOMING_EVENT {store} sitemap {h}")
+                    _event("upcoming", handle=h, title=h, signal="sitemap")
+                    if alert_upcoming:
+                        _queue_alert(state, _upcoming_payload(
+                            store, h, h, f"https://{store}/products/{h}",
+                            "商品已出現在 sitemap、但還沒進商店目錄，通常是即將上架"),
+                            webhook_url, telegram)
+                    alerted.add(h)
+                # Once in the catalog the 上新 flow takes over; forget the
+                # precursor so a later delist/relist cycle can alert again.
+                state["_sitemap_alerted"] = sorted(alerted - catalog_handles)
 
     config_handles = {t["handle"] for t in config["targets"]}
     effective_targets = list(config["targets"]) + [
