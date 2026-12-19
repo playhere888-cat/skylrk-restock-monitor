@@ -1,1 +1,1 @@
-{"notes": "M&N BOT 2.1.1：修正「即將發售」誤判——商品頁公開超過 3 天、又沒看過有貨的商品，改當作已售完，不再標「尚未開賣」（例：Kith 聯名款開賣秒殺）。\nM&N BOT 2.1：搶購輔助（尺寸優先、補貨自動開結帳頁、收件資料預填、台灣網站中文資料、Shop Pay 只帶 Email、發售倒數加速、演練結帳、Safari／Chrome 設定檔）；新增商店自動檢查並建議設定；每家商店可設檢查間隔。付款一律由你自己按，不存卡號。", "url": "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html", "version": "2.1.1"}
+{"notes": "M&N BOT 2.2：新增「發售日曆」（記下發售時間，到點前後自動加速檢查，可同步到網頁版）與「非 Shopify 網頁監測」（Nike、New Balance 等官網出現購買按鈕就通知，不支援售票網站）；「尚未開賣」會寫出判斷依據。付款一律由你自己按，不存卡號。", "url": "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html", "version": "2.2.0"}
