@@ -1,6 +1,7 @@
 import copy
 import base64
 import json
+import urllib.error
 import urllib.parse
 import sys
 import tempfile
@@ -1019,3 +1020,72 @@ class EncodingTests(unittest.TestCase):
                 self.assertEqual(core.load_json(p, {})["label"], "耳機")
             finally:
                 locale.getpreferredencoding = orig
+
+
+class PageWatchTests(unittest.TestCase):
+    def test_status_from_schema_and_words(self):
+        st = core.page_stock_status
+        self.assertEqual(st('<script type="application/ld+json">{"offers":{"availability":"https://schema.org/InStock"}}</script>')[0], "in")
+        self.assertEqual(st('{"availability": "http://schema.org/OutOfStock"}')[0], "out")
+        self.assertEqual(st("<button>加入購物車</button>")[0], "in")
+        self.assertEqual(st("<button>Add to Cart</button><span>Sold Out</span>")[0], "out", "sold-out wins")
+        self.assertEqual(st("<script>var t='add to cart'</script><p>hello</p>")[0], "unknown", "scripts ignored")
+
+    def test_clean_page_and_ticket_refusal(self):
+        p = core.clean_page({"url": "www.nike.com/tw/t/abc", "interval": 5})
+        self.assertEqual(p["url"], "https://www.nike.com/tw/t/abc")
+        self.assertEqual(p["interval"], core.PAGE_MIN_INTERVAL)
+        self.assertEqual(p["name"], "www.nike.com")
+        with self.assertRaises(ValueError):
+            core.clean_page({"url": "https://tixcraft.com/activity/detail/x"})
+        cfg = core.migrate_config({"stores": [], "pages": [{"url": "https://kktix.com/x"}, {"url": "a.com/p"}, {"url": "a.com/p"}]})
+        self.assertEqual([p["url"] for p in cfg["pages"]], ["https://a.com/p"])
+
+    def test_alert_only_on_change_to_in_stock(self):
+        cfg = {"pages": [core.clean_page({"url": "https://shop.example.com/p", "name": "Shoe"})]}
+        state, html = {}, {"v": "<b>Sold out</b>"}
+        queued = []
+        orig = core._queue_alert
+        core._queue_alert = lambda st, p, w, t: queued.append(p)
+        try:
+            core.check_pages(cfg, state, "", log=lambda *a: None, fetch=lambda u: html["v"], now_ts=1000)
+            html["v"] = "<button>Add to cart</button>"
+            core.check_pages(cfg, state, "", log=lambda *a: None, fetch=lambda u: html["v"], now_ts=1030)
+            self.assertEqual(queued, [], "interval respected")
+            core.check_pages(cfg, state, "", log=lambda *a: None, fetch=lambda u: html["v"], now_ts=1200)
+            self.assertEqual([p["kind"] for p in queued], ["page"])
+            core.check_pages(cfg, state, "", log=lambda *a: None, fetch=lambda u: html["v"], now_ts=1400)
+            self.assertEqual(len(queued), 1, "no repeat while still in stock")
+            def boom(u):
+                raise urllib.error.HTTPError(u, 403, "Forbidden", {}, None)
+            core.check_pages(cfg, state, "", log=lambda *a: None, fetch=boom, now_ts=1600)
+            self.assertIn("403", state["_pages"]["https://shop.example.com/p"]["error"])
+        finally:
+            core._queue_alert = orig
+        self.assertIn("網頁有貨", core._telegram_text(queued[0])[0])
+
+
+class DropCalendarTests(unittest.TestCase):
+    def test_events_and_window(self):
+        from datetime import datetime
+        now = datetime(2026, 12, 19, 21, 59)
+        ev = [{"name": "Kith x M&M", "at": "2026-12-19 22:00", "url": "https://kith.com/x"},
+              {"name": "old", "at": "2026-12-01 10:00"}, {"name": "bad", "at": "soon"},
+              {"name": "ticket", "at": "2026-12-20 12:00", "url": "https://tixcraft.com/x"}]
+        self.assertEqual([e["name"] for e in core.drop_events(ev, now)], ["Kith x M&M"])
+        self.assertEqual(core.drop_window(now, {"enabled": False}, ev)[0], True, "calendar works without weekly mode")
+        later = datetime(2026, 12, 19, 22, 30)
+        active, nxt = core.drop_window(later, {}, ev)
+        self.assertFalse(active)
+        self.assertIsNone(nxt)
+        self.assertEqual(core.next_drop_event(datetime(2026, 12, 19, 20, 0), ev)["name"], "Kith x M&M")
+
+    def test_relay_carries_pages_and_drops(self):
+        cfg = core.migrate_config({"stores": [], "pages": [{"url": "https://a.com/p", "name": "P"}]})
+        state = {"_pages": {"https://a.com/p": {"status": "out", "reason": "x", "checked": "t"}}}
+        pay = core.relay_payload(cfg, state, drops=[{"name": "D", "at": "2099-01-01 10:00"}])
+        self.assertEqual(pay["pages"][0]["status"], "out")
+        self.assertEqual(pay["drops"][0]["name"], "D")
+        d1 = core._relay_digest(pay)
+        state["_pages"]["https://a.com/p"]["checked"] = "t2"
+        self.assertEqual(d1, core._relay_digest(core.relay_payload(cfg, state, drops=[{"name": "D", "at": "2099-01-01 10:00"}])))

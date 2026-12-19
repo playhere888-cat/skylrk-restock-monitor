@@ -255,9 +255,12 @@ def migrate_config(raw):
         if c:
             ids.add(c["id"])
             out.append(c)
-    cfg = {k: v for k, v in raw.items() if k not in ("store", "targets", "currency", "stores", "price_alerts")}
+    cfg = {k: v for k, v in raw.items() if k not in ("store", "targets", "currency", "stores", "price_alerts", "pages")}
     cfg["version"] = 2
     cfg["stores"] = out
+    pages = clean_pages(raw.get("pages"))
+    if pages:
+        cfg["pages"] = pages
     return cfg
 
 
@@ -803,7 +806,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.2.0"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 
@@ -922,6 +925,16 @@ def _send_payload(webhook_url, p):
             ],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+    elif p["kind"] == "page":
+        embed = {
+            "title": f"網頁有貨　{store}",
+            "url": p["url"],
+            "description": f"[{p['title']}]({p['url']})\n非 Shopify 網頁監測：頁面看起來可以買了，請到官網確認。",
+            "color": 0x2ECC71,
+            "fields": [{"name": "判斷依據", "value": p["reason"], "inline": False},
+                       {"name": "連結", "value": p["url"], "inline": False}],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
     elif p["kind"] == "upcoming":
         embed = {
             "title": f"即將上新前兆　{store}",
@@ -1032,6 +1045,10 @@ def _telegram_text(p):
                  f"款式：{_esc(p['label'])}", f"價格：{_esc(old_text)} → <b>{_esc(price_text)}</b>",
                  "目前" + ("有貨" if p.get("available") else "缺貨")]
         buttons = [("商品頁", product_url)] + ([("直接結帳", cart_url)] if p.get("available") else [])
+    elif p["kind"] == "page":
+        lines = [f"🟢 <b>網頁有貨</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
+                 f"判斷依據：{_esc(p['reason'])}", "非 Shopify 網頁監測，請到官網確認。"]
+        buttons = [("打開網頁", p["url"])]
     elif p["kind"] == "upcoming":
         lines = [f"🟣 <b>即將上新前兆</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
                  f"訊號：{_esc(p['reason'])}",
@@ -1768,15 +1785,55 @@ def drop_schedule(raw):
     }
 
 
-def drop_window(now, raw):
-    """(active, drop_time) for local datetime `now`: active while inside
-    [drop - before, drop + after]; otherwise drop_time is the next drop
-    (None when disabled)."""
+def drop_events(raw, now=None, keep_days=1):
+    """Normalise the 發售日曆 list: [{"name", "at": "YYYY-MM-DD HH:MM" (local), "url"}],
+    sorted, dropping malformed entries and ones more than `keep_days` old."""
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if not isinstance(e, dict):
+            continue
+        m = re.fullmatch(r"\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T]+(\d{1,2})[:：](\d{2})\s*", str(e.get("at") or ""))
+        if not m:
+            continue
+        try:
+            at = datetime(*map(int, m.groups()))
+        except ValueError:
+            continue
+        if now is not None and at < now.replace(tzinfo=None) - timedelta(days=keep_days):
+            continue
+        url = str(e.get("url") or "").strip()
+        if url and is_ticket_site(url):
+            continue
+        out.append({"name": str(e.get("name") or "").strip() or "發售", "at": at.strftime("%Y-%m-%d %H:%M"),
+                    **({"url": url} if url else {})})
+    return sorted(out, key=lambda e: e["at"])
+
+
+def next_drop_event(now, events, raw=None):
+    """The calendar entry that is running now or comes next (None if none)."""
     sch = drop_schedule(raw)
-    if not sch["enabled"]:
-        return False, None
-    hh, mm = map(int, sch["time"].split(":"))
+    for e in drop_events(events, now):
+        at = datetime.strptime(e["at"], "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+        if now <= at + timedelta(minutes=sch["after"]):
+            return {**e, "when": at}
+    return None
+
+
+def drop_window(now, raw, events=None):
+    """(active, drop_time) for local datetime `now`: active while inside
+    [drop - before, drop + after] of the weekly drop time or of any 發售日曆
+    entry; otherwise drop_time is the next drop (None when there is none)."""
+    sch = drop_schedule(raw)
     nxt = None
+    for e in drop_events(events, now):
+        at = datetime.strptime(e["at"], "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+        if at - timedelta(minutes=sch["before"]) <= now <= at + timedelta(minutes=sch["after"]):
+            return True, at
+        if at - timedelta(minutes=sch["before"]) > now and (nxt is None or at < nxt):
+            nxt = at
+    if not sch["enabled"]:
+        return False, nxt
+    hh, mm = map(int, sch["time"].split(":"))
     for offset in range(-1, 9):
         day = (now + timedelta(days=offset)).date()
         if sch["weekday"] != -1 and day.weekday() != sch["weekday"]:
@@ -1819,6 +1876,158 @@ def migrate_state(state, config):
     return new
 
 
+# ---------- non-Shopify page watch ----------
+#
+# config.json "pages": [{"url": "https://...", "name": "...", "interval": 120,
+#                         "in_words": [...], "out_words": [...]}]
+# For shops that are not Shopify (Nike, New Balance TW, ...): the page is
+# read like a normal browser visit (honest User-Agent, at most every 60 s),
+# and its stock is judged from the schema.org availability the page
+# publishes, or else from words such as "Add to cart" / "Sold out".
+# Alerts only on a change to in stock; the first read is a silent baseline.
+# Ticketing sites are refused (Taiwan law on ticket scalping tools).
+
+PAGE_IN_WORDS = ("add to cart", "add to bag", "buy now", "加入購物車", "加入購物袋", "立即購買", "放入購物車")
+PAGE_OUT_WORDS = ("sold out", "out of stock", "notify me", "currently unavailable", "售完", "已售完", "缺貨",
+                  "補貨中", "暫無庫存", "銷售一空", "到貨通知")
+PAGE_MIN_INTERVAL = 60
+TICKET_SITES = ("tixcraft.com", "kktix.com", "kktix.cc", "ibon.com.tw", "kham.com.tw", "ticketplus.com.tw",
+                "opentix.life", "udnfunlife.com", "famiticket.com.tw", "indievox.com", "ticketmaster.",
+                "livenation.", "eplus.jp", "pia.jp", "interpark.com", "yes24.com", "melon.com")
+
+
+def is_ticket_site(url_or_domain):
+    host = re.sub(r"^[a-z]+://", "", str(url_or_domain or "").strip().lower()).split("/")[0]
+    return any(host == t or host.endswith("." + t) or (t.endswith(".") and t in host) for t in TICKET_SITES)
+
+
+def _word_list(v, default):
+    if isinstance(v, str):
+        v = re.split(r"[,，\n]", v)
+    words = [str(x).strip().lower() for x in (v or []) if str(x).strip()]
+    return words or list(default)
+
+
+def clean_page(raw):
+    """Normalise one page-watch entry; raises ValueError with a message for the user."""
+    raw = raw if isinstance(raw, dict) else {"url": raw}
+    url = str(raw.get("url") or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    try:
+        host = normalize_domain(url)
+    except ValueError:
+        raise ValueError(f"看不懂的網址：{raw.get('url')!r}") from None
+    if is_ticket_site(host):
+        raise ValueError(f"{host} 是售票網站：依台灣法規，本程式不做售票網站的監測或搶票工具。")
+    try:
+        iv = int(raw.get("interval") or 120)
+    except (TypeError, ValueError):
+        iv = 120
+    page = {"url": url, "name": str(raw.get("name") or "").strip() or host,
+            "interval": max(PAGE_MIN_INTERVAL, min(3600, iv))}
+    for key, default in (("in_words", PAGE_IN_WORDS), ("out_words", PAGE_OUT_WORDS)):
+        words = _word_list(raw.get(key), default)
+        if words != list(default):
+            page[key] = words
+    return page
+
+
+def clean_pages(raw):
+    out, seen = [], set()
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            page = clean_page(item)
+        except ValueError:
+            continue
+        if page["url"] not in seen:
+            seen.add(page["url"])
+            out.append(page)
+    return out
+
+
+_SCHEMA_AVAIL_RE = re.compile(r'"availability"\s*:\s*"(?:https?://schema\.org/)?(\w+)"', re.I)
+
+
+def page_stock_status(html_text, in_words=PAGE_IN_WORDS, out_words=PAGE_OUT_WORDS):
+    """('in'|'out'|'unknown', reason) from a product page's HTML."""
+    found = [m.group(1).lower() for m in _SCHEMA_AVAIL_RE.finditer(html_text or "")]
+    if found:
+        if any(a in ("instock", "limitedavailability", "onlinesonly", "onlineonly") for a in found):
+            return "in", "頁面標示有貨（schema.org InStock）"
+        if any(a in ("outofstock", "soldout", "discontinued") for a in found):
+            return "out", "頁面標示缺貨（schema.org OutOfStock）"
+        if any(a in ("preorder", "presale") for a in found):
+            return "out", "頁面標示預購／尚未開賣"
+    text = re.sub(r"(?is)<(script|style|noscript|template)\b.*?</\1>", " ", html_text or "")
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", html.unescape(text)).lower()
+    out_hit = next((w for w in out_words if w in text), None)
+    if out_hit:
+        return "out", f"頁面上有「{out_hit}」"
+    in_hit = next((w for w in in_words if w in text), None)
+    if in_hit:
+        return "in", f"頁面上有「{in_hit}」"
+    return "unknown", "頁面上找不到購買按鈕或售完字樣（可能要用瀏覽器才看得到）"
+
+
+def fetch_page_html(url, max_bytes=3_000_000):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                               "Accept": "text/html,application/xhtml+xml",
+                                               "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read(max_bytes)
+        charset = resp.headers.get_content_charset() or "utf-8"
+    return raw.decode(charset, errors="replace")
+
+
+def _page_payload(page, reason):
+    return {"kind": "page", "store": normalize_domain(page["url"]), "handle": page["url"],
+            "title": page["name"], "url": page["url"], "reason": reason,
+            "attempts": 0, "next_retry": 0, "queued_at": time.time()}
+
+
+def check_pages(config, state, webhook_url, log=print, telegram=None, fetch=None, now_ts=None, honor_intervals=True):
+    """Check every page in config["pages"] that is due; state["_pages"][url] keeps
+    {status, reason, checked, changed, error}. Alerts when a page turns 'in'."""
+    pages = config.get("pages") or []
+    book = state.setdefault("_pages", {})
+    now_ts = time.time() if now_ts is None else now_ts
+    for page in pages:
+        url = page["url"]
+        rec = book.setdefault(url, {})
+        last = rec.get("checked_ts")
+        if honor_intervals and isinstance(last, (int, float)) and now_ts - last < page["interval"] - 1:
+            continue
+        rec["checked_ts"] = round(now_ts, 1)
+        rec["checked"] = datetime.fromtimestamp(now_ts, timezone.utc).isoformat(timespec="seconds")
+        try:
+            html_text = (fetch or fetch_page_html)(url)
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None)
+            rec["error"] = (f"HTTP {code}：網站擋掉程式讀取" if code in (401, 403, 429, 430)
+                            else f"HTTP {code}" if code else str(e)[:120])
+            log(f"[頁面] {page['name']}: 讀取失敗 {rec['error']}")
+            continue
+        rec.pop("error", None)
+        status, reason = page_stock_status(html_text, page.get("in_words") or PAGE_IN_WORDS,
+                                           page.get("out_words") or PAGE_OUT_WORDS)
+        prev = rec.get("status")
+        rec["reason"] = reason
+        if status != prev:
+            rec["changed"] = rec["checked"]
+        rec["status"] = status
+        log(f"[頁面] {page['name']}: {status}（{reason}）")
+        if status == "in" and prev in ("out", "unknown"):
+            log(f"  -> 網頁有貨! {page['name']} {url}")
+            log(f"PAGE_EVENT {url} {page['name']}")
+            _queue_alert(state, _page_payload(page, reason), webhook_url, telegram)
+    for url in [u for u in book if u not in {p["url"] for p in pages}]:
+        del book[url]
+    _flush_pending(state, webhook_url, log, telegram)
+    return state
+
+
 def _cooldown_seconds(streak):
     return min(600, 60 * (2 ** max(0, streak - 1)))
 
@@ -1856,6 +2065,13 @@ def check_all(config, state, webhook_url, log=print, telegram=None, event_log=No
             h["cooldown_until"] = now_ts + _cooldown_seconds(int(h.get("rate_limit_streak", 1)))
         else:
             h.pop("cooldown_until", None)
+    if config.get("pages"):
+        try:
+            check_pages(config, state, webhook_url, log=log, telegram=telegram, honor_intervals=honor_intervals)
+        except Exception as e:  # noqa: BLE001
+            log(f"  ! 頁面監測失敗 {e}")
+    elif state.get("_pages"):
+        state.pop("_pages", None)
     # Forget stores that were removed from the config.
     ids = {st["id"] for st in config["stores"]}
     for sid in [k for k in buckets if k not in ids]:
@@ -1964,7 +2180,7 @@ RELAY_REPO = "playhere888-cat/skylrk-restock-monitor"
 RELAY_PATH = "relay.json"
 
 
-def relay_payload(config, state, skip_domains=("skylrk.com",)):
+def relay_payload(config, state, skip_domains=("skylrk.com",), drops=None):
     """{"v": 1, "stores": {domain: {"currency", "checked", "catalog"}}} for the
     stores the desktop app has a catalog for (GitHub already reads skylrk)."""
     out = {}
@@ -1979,12 +2195,24 @@ def relay_payload(config, state, skip_domains=("skylrk.com",)):
         out[st["domain"]] = {"currency": st.get("currency", ""), "catalog": b["_catalog"],
                              "checked": datetime.fromtimestamp(checked, timezone.utc).isoformat(timespec="seconds")
                              if isinstance(checked, (int, float)) else ""}
-    return {"v": 1, "stores": out}
+    payload = {"v": 1, "stores": out}
+    book = (state or {}).get("_pages") or {}
+    pages = [{"url": pg["url"], "name": pg["name"], **{k: book.get(pg["url"], {}).get(k)
+             for k in ("status", "reason", "checked", "changed", "error") if book.get(pg["url"], {}).get(k)}}
+             for pg in config.get("pages") or []]
+    if pages:
+        payload["pages"] = pages
+    events = drop_events(drops, datetime.now())
+    if events:
+        payload["drops"] = events
+    return payload
 
 
 def _relay_digest(payload):
     """Hash of what matters (not the check times), to skip uploads that change nothing."""
     core_part = {d: s["catalog"] for d, s in payload.get("stores", {}).items()}
+    core_part["\0pages"] = [{k: v for k, v in pg.items() if k != "checked"} for pg in payload.get("pages", [])]
+    core_part["\0drops"] = payload.get("drops", [])
     return hashlib.sha256(json.dumps(core_part, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -1997,7 +2225,7 @@ def _github_api(method, url, token, body=None, opener=None):
         return json.loads(resp.read().decode("utf-8") or "{}")
 
 
-def relay_sync(config, state, token, repo=RELAY_REPO, last_digest=None, opener=None):
+def relay_sync(config, state, token, repo=RELAY_REPO, last_digest=None, opener=None, drops=None):
     """Upload relay.json when its content changed. Returns (digest, message).
     Raises ValueError with a readable message on a bad token / repo."""
     token = (token or "").strip()
@@ -2005,7 +2233,7 @@ def relay_sync(config, state, token, repo=RELAY_REPO, last_digest=None, opener=N
         raise ValueError("GitHub 存取權杖格式不對（應該是 github_pat_… 或 ghp_… 開頭）。")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo or ""):
         raise ValueError(f"專案名稱不對：{repo!r}（例：{RELAY_REPO}）")
-    payload = relay_payload(config, state)
+    payload = relay_payload(config, state, drops=drops)
     digest = _relay_digest(payload)
     if digest == last_digest:
         return digest, "沒有變化，略過同步。"
@@ -2030,4 +2258,5 @@ def relay_sync(config, state, token, repo=RELAY_REPO, last_digest=None, opener=N
             raise ValueError("GitHub 拒絕寫入：權杖要對這個專案有「Contents：讀寫」權限。") from None
         raise
     n = len(payload["stores"])
-    return digest, (f"已同步 {n} 家商店到網頁版。" if n else "已同步（目前沒有其他商店的商品清單）。")
+    extra = "".join(f"、{len(payload[k])} {u}" for k, u in (("pages", "個網頁"), ("drops", "筆發售日曆")) if payload.get(k))
+    return digest, (f"已同步 {n} 家商店{extra}到網頁版。" if n or extra else "已同步（目前沒有其他商店的商品清單）。")

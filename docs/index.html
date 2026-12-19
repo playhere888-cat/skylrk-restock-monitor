@@ -33,6 +33,17 @@
   .toolbar input[type=search] { flex:1; min-width:140px; padding:9px 12px; border:0; border-radius:10px; font-size:16px; }
   .chip { border:0; border-radius:999px; padding:9px 14px; font-size:14px; background:#fff; cursor:pointer; }
   .chip.on { background:#1f2d3d; color:#fff; }
+  .cal-form { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .cal-form input { font-size:15px; padding:9px 10px; border:1px solid #c9d4e4; border-radius:10px; min-width:0; }
+  .cal-form .full { grid-column:1 / -1; }
+  .cal-item { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; border-top:1px solid #e3e9f2; padding:10px 0; }
+  .cal-item:first-of-type { border-top:0; }
+  .cal-item .when { font-weight:700; }
+  .cal-item .cd { color:#6d3fd1; font-size:13px; }
+  .cal-item .cd.live { color:#0a7d2c; font-weight:700; }
+  .cal-item .acts { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+  .cal-item .acts button, .cal-item .acts a { font-size:13px; padding:6px 10px; border-radius:999px; border:1px solid #c9d4e4; background:#fff; color:#14202e; text-decoration:none; cursor:pointer; }
+  .pg-st { font-weight:700; }
   main { padding:4px 12px 28px; max-width:760px; margin:0 auto; }
   .card { background:rgba(255,255,255,.94); border-radius:22px; padding:14px 16px; margin:12px 0; box-shadow:0 6px 18px rgba(70,100,160,.18); }
   .card h2 { margin:0 0 4px; font-size:16px; }
@@ -180,6 +191,7 @@
 <div class="toolbar">
   <input type="search" id="q" placeholder="搜尋，或貼上商品網址" aria-label="搜尋商品或貼上商品網址">
   <button class="chip" id="soonBtn" aria-pressed="false">即將發售</button>
+  <button class="chip" id="calBtn" aria-pressed="false">發售日曆</button>
   <button class="chip" id="refresh">重新整理</button>
   <button class="chip" id="openSet" aria-haspopup="dialog">⚙ 結帳設定</button>
 </div>
@@ -332,6 +344,7 @@ const catToItems = arr => (arr || []).map(p => ({ handle: p.h, title: p.t, img: 
 let catalogHandles = new Set();
 let catalogItems = [];
 let browse = null;   // { host, label, items, error } while browsing a pasted shop / collection link
+let showCal = false, relayDrops = [], relayPages = [];
 let showSoon = false, query = "", lastData = null, lastSoon = [], loading = false, staleWarn = false;
 
 // ----- 快選：貼商品網址加入（只存在這個瀏覽器）-----
@@ -465,6 +478,8 @@ async function load() {
                   checked, error: "", web: false, src: "desktop" });
     }
     ghStores = gh;
+    relayDrops = Array.isArray(relay?.drops) ? relay.drops : [];
+    relayPages = Array.isArray(relay?.pages) ? relay.pages : [];
     ghBlocked = {};
     for (const [d, x] of Object.entries(state._web_blocked || {})) ghBlocked[hostKey(d)] = { error: "", ...x };
     // Restock Radar v2 = multi-store files; this page shows the SKYLRK store
@@ -592,8 +607,9 @@ function renderBrowse(list, terms) {
     let h2, meta, act;
     if (bl) {
       h2 = bl.not_shopify ? "這不是 Shopify 商店" : "GitHub 的伺服器也被這家店擋住了";
-      meta = blockedText(bl) + (bl.not_shopify ? "" :
-        "<br>解法：在桌面程式「設定 → 通知 → 同步到網頁版」開啟同步，用你家裡的網路讀，這裡就會顯示。");
+      meta = blockedText(bl) + (bl.not_shopify
+        ? "<br>解法：在桌面程式「設定 → 日曆・網頁」加入「非 Shopify 網頁監測」，頁面出現購買按鈕就通知；知道發售時間的話，按上方「發售日曆」記下來。"
+        : "<br>解法：在桌面程式「設定 → 通知 → 同步到網頁版」開啟同步，用你家裡的網路讀，這裡就會顯示。");
       act = `<a class="btn" href="${esc(b.url)}">打開商店頁</a>` +
         (bl.not_shopify ? "" : `<a class="btn star" data-ghwatch="${esc(hostKey(b.host))}" href="${esc(watchUrl(b.host))}" target="_blank" rel="noopener">GitHub 再試一次</a>`);
     } else if (g && g.error) {
@@ -649,6 +665,7 @@ function render() {
   const scrollY = window.scrollY;
   const terms = expandQuery(query.trim().toLowerCase()).split(/\s+/).filter(Boolean);
   if (browse) { renderBrowse(list, terms); return; }
+  if (showCal) { renderCal(list); return; }
   const source = showSoon ? lastSoon.concat(extSoonCards()) : lastData;
   const shown = source.filter(c =>
     (!terms.length || terms.some(q => c.title.toLowerCase().includes(q) || c.handle.toLowerCase().includes(q) || c.search.includes(q) || c.rows.some(r => r.label.toLowerCase().includes(q))))
@@ -796,6 +813,112 @@ function handleLink(text) {
   load();
   return true;
 }
+// ----- 發售日曆：記下發售時間，倒數、到點提醒、加到手機行事曆（存在這個瀏覽器）-----
+const DROPS_KEY = "mnbot.drops.v1";
+const TICKET_SITES = ["tixcraft.com", "kktix.com", "kktix.cc", "ibon.com.tw", "kham.com.tw", "ticketplus.com.tw", "opentix.life",
+  "udnfunlife.com", "famiticket.com.tw", "indievox.com", "ticketmaster.", "livenation.", "eplus.jp", "pia.jp", "interpark.com", "yes24.com", "melon.com"];
+const isTicketSite = url => { let h = ""; try { h = new URL(url).hostname.toLowerCase(); } catch { return false; }
+  return TICKET_SITES.some(t => h === t || h.endsWith("." + t) || (t.endsWith(".") && h.includes(t))); };
+let drops = (() => { try { const d = JSON.parse(localStorage.getItem(DROPS_KEY) || "[]"); return Array.isArray(d) ? d : []; } catch { return []; } })();
+const saveDrops = () => { try { localStorage.setItem(DROPS_KEY, JSON.stringify(drops)); } catch {} };
+const dropTime = d => new Date(String(d.at).replace(" ", "T")).getTime();
+const dropKey = d => `${d.at}|${d.name}`;
+function allDrops() {
+  const mine = drops.map(d => ({ ...d, src: "web" }));
+  const keys = new Set(mine.map(dropKey));
+  const desk = relayDrops.filter(d => !keys.has(dropKey(d))).map(d => ({ ...d, src: "desktop" }));
+  return mine.concat(desk).filter(d => !isNaN(dropTime(d)) && dropTime(d) > Date.now() - 864e5).sort((a, b) => dropTime(a) - dropTime(b));
+}
+function countdown(ms) {
+  if (ms <= 0) return ms > -15 * 6e4 ? "開賣中！" : `已開賣 ${Math.round(-ms / 36e5) || 1} 小時`;
+  const m = Math.ceil(ms / 6e4), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+  return "還有 " + (d ? `${d} 天 ${h} 小時` : h ? `${h} 小時 ${mm} 分` : `${mm} 分鐘`);
+}
+function setCal(on) {
+  showCal = on;
+  const b = document.getElementById("calBtn");
+  b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
+}
+const PAGE_ST = { in: "✅ 有貨", out: "⛔ 售完", unknown: "❓ 看不出來" };
+function renderCal(list) {
+  const fmt = t => new Date(t).toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+  const items = allDrops();
+  const def = new Date(Date.now() + 864e5); def.setHours(11, 0, 0, 0);
+  const local = new Date(def.getTime() - def.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  list.innerHTML = `<section class="card"><h2>新增發售日</h2>
+      <p class="note" style="text-align:left;padding:0 0 8px">在 Hypebeast、品牌 IG 看到發售時間就記在這裡：倒數、開賣前 2 分鐘提醒（網頁開著時），也能加到手機行事曆。不支援售票網站。</p>
+      <form class="cal-form" id="calForm">
+        <input class="full" name="name" placeholder="名稱，例：Kith x M&M's Bomber" required maxlength="80">
+        <input name="at" type="datetime-local" value="${local}" required aria-label="發售時間">
+        <input name="url" type="text" inputmode="url" autocapitalize="off" placeholder="官網或商品網址（選填）" aria-label="網址">
+        <button class="btn buy full" type="submit">加入日曆</button>
+      </form></section>
+    <section class="card"><h2>即將發售（${items.length}）</h2>${items.length ? items.map(d => {
+      const t = dropTime(d), prod = d.url && /\/products\/[A-Za-z0-9_-]+/.test(d.url);
+      return `<div class="cal-item"><div><div class="when">${esc(fmt(t))}　${esc(d.name)}${d.src === "desktop" ? ` <span class="badge host">電腦</span>` : ""}</div>
+        <div class="cd${t - Date.now() <= 0 ? " live" : ""}" data-cd="${t}">${countdown(t - Date.now())}</div></div>
+        <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
+    }).join("") : `<p class="note">還沒有發售日。</p>`}</section>
+    ${relayPages.length ? `<section class="card"><h2>電腦的網頁監測（非 Shopify）</h2>${relayPages.map(pg => `<div class="cal-item"><div>
+        <div><a href="${esc(pg.url)}" target="_blank" rel="noopener">${esc(pg.name)}</a></div>
+        <div class="meta"><span class="pg-st">${pg.error ? "⚠️ 讀取失敗" : PAGE_ST[pg.status] || "⏳ 等待檢查"}</span>　${esc(pg.error || pg.reason || "")}${pg.checked ? `　·　${esc(fmt(pg.checked))} 檢查` : ""}</div></div></div>`).join("")}
+      <p class="note" style="text-align:left;padding:8px 0 0">在桌面程式「設定 → 日曆・網頁」新增；有貨時電腦和 Discord／Telegram 會通知。</p></section>` : ""}`;
+}
+function icsFor(d) {
+  const t = new Date(dropTime(d));
+  const z = x => x.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const escI = x => String(x || "").replace(/([,;\\])/g, "\\$1").replace(/\n/g, " ");
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//M&N BOT//drop//ZH", "BEGIN:VEVENT",
+    `UID:${t.getTime()}-${encodeURIComponent(d.name).slice(0, 40)}@mnbot`, `DTSTAMP:${z(new Date())}`, `DTSTART:${z(t)}`,
+    `DTEND:${z(new Date(t.getTime() + 30 * 6e4))}`, `SUMMARY:${escI("開賣：" + d.name)}`, ...(d.url ? [`URL:${escI(d.url)}`, `DESCRIPTION:${escI(d.url)}`] : []),
+    "BEGIN:VALARM", "TRIGGER:-PT5M", "ACTION:DISPLAY", `DESCRIPTION:${escI(d.name + " 5 分鐘後開賣")}`, "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+}
+document.getElementById("list").addEventListener("submit", e => {
+  if (e.target.id !== "calForm") return;
+  e.preventDefault();
+  const f = new FormData(e.target), name = String(f.get("name") || "").trim(), at = String(f.get("at") || "").replace("T", " ");
+  let url = String(f.get("url") || "").trim();
+  if (url && !/^https?:\/\//i.test(url)) url = "https://" + url;
+  if (url && isTicketSite(url)) { toast("依台灣法規，M&N BOT 不做售票網站的工具。", true); return; }
+  if (!name || isNaN(dropTime({ at }))) { toast("請填名稱和發售時間。", true); return; }
+  drops = drops.filter(d => dropKey(d) !== dropKey({ name, at })).concat([{ name, at, ...(url ? { url } : {}) }]);
+  saveDrops(); render(); toast(`已加入日曆：${name}`);
+  try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch {}
+});
+document.getElementById("list").addEventListener("click", e => {
+  const del = e.target.closest("[data-caldel]"), ics = e.target.closest("[data-calics]"), q = e.target.closest("[data-calquick]");
+  if (del) { drops = drops.filter(d => dropKey(d) !== del.dataset.caldel); saveDrops(); render(); }
+  if (ics) {
+    const d = allDrops().find(x => dropKey(x) === ics.dataset.calics);
+    if (!d) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([icsFor(d)], { type: "text/calendar" }));
+    a.download = "drop.ics"; document.body.append(a); a.click(); a.remove();
+    toast("已下載行事曆檔，打開它就會加到手機／電腦行事曆（開賣前 5 分鐘提醒）。");
+  }
+  if (q) { setCal(false); handleLink(q.dataset.calquick); }
+});
+// Live countdowns + reminders while the page is open (2 minutes before, and at the time).
+const reminded = new Set();
+setInterval(() => {
+  for (const el of document.querySelectorAll("[data-cd]")) {
+    const ms = Number(el.dataset.cd) - Date.now();
+    el.textContent = countdown(ms); el.classList.toggle("live", ms <= 0);
+  }
+  for (const d of allDrops()) {
+    const ms = dropTime(d) - Date.now();
+    for (const [lead, text] of [[2 * 6e4, "2 分鐘後開賣"], [0, "開賣了！"]]) {
+      const k = dropKey(d) + "|" + lead;
+      if (ms <= lead && ms > lead - 6e4 && !reminded.has(k)) {
+        reminded.add(k);
+        toast(`⏰ ${d.name} ${text}`);
+        try { if ("Notification" in window && Notification.permission === "granted") new Notification(`M&N BOT：${text}`, { body: d.name, tag: k }); } catch {}
+      }
+    }
+  }
+}, 1000);
+
 // ----- 網站紀錄：瀏覽過的品牌網站，追蹤它們即將發售的商品（存在這個瀏覽器）-----
 const SITES_KEY = "mnbot.sites.v1";
 const SOON_HINTS = ["coming soon", "upcoming", "pre-order", "preorder", "pre order", "launching", "即將", "預購", "近日發售", "近日発売", "近日販売", "予約", "発売予定"];  // same as UPCOMING_HINTS in core.py
@@ -1038,12 +1161,15 @@ qEl.addEventListener("input", e => {
   query = e.target.value; render();
 });
 function showSoonView(on) {
+  if (on) setCal(false);
   showSoon = on;
   const b = document.getElementById("soonBtn");
   b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
   render();
 }
-document.getElementById("soonBtn").addEventListener("click", () => { browse = null; showSoonView(!showSoon); });
+document.getElementById("soonBtn").addEventListener("click", () => { browse = null; setCal(false); showSoonView(!showSoon); });
+document.getElementById("calBtn").addEventListener("click", () => { browse = null; showSoon = false;
+  document.getElementById("soonBtn").classList.remove("on"); setCal(!showCal); render(); });
 document.getElementById("refresh").addEventListener("click", load);
 
 // ----- 結帳設定面板 -----

@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import core, presets
@@ -354,14 +354,17 @@ class MonitorApp:
 
     # ---------- drop countdown ----------
     def _tick_drop(self):
-        active, when = core.drop_window(datetime.now(), self.settings.get("drop"))
+        events = self.settings.get("drop_events")
+        active, when = core.drop_window(datetime.now(), self.settings.get("drop"), events)
         sch = core.drop_schedule(self.settings.get("drop"))
+        ev = core.next_drop_event(datetime.now(), events, self.settings.get("drop"))
+        name = f"{ev['name']}・" if ev and when and ev["when"] == when else ""
         if active:
-            self.drop_label.config(text=f"⚡ 發售模式中・每 {sch['fast']} 秒檢查", fg=PURPLE)
+            self.drop_label.config(text=f"⚡ {name}發售模式中・每 {sch['fast']} 秒檢查", fg=PURPLE)
         elif when:
             left = core.fmt_countdown((when - datetime.now()).total_seconds() - sch["before"] * 60)
             day = core.WEEKDAYS_ZH[when.weekday()]
-            self.drop_label.config(text=f"⏱ {day} {when:%H:%M} 發售・{left}後加速", fg=MUTED)
+            self.drop_label.config(text=f"⏱ {name}{when:%m/%d} {day} {when:%H:%M} 發售・{left}後加速", fg=MUTED)
         else:
             self.drop_label.config(text="")
         if active != self._drop_active:
@@ -504,7 +507,7 @@ class MonitorApp:
             lines = []
             backoff = 1
             started = time.time()
-            in_drop, _ = core.drop_window(datetime.now(), self.settings.get("drop"))
+            in_drop, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"))
             try:
                 config = core.load_config(self.config_path)
                 state = core.load_json(self.state_path, {})
@@ -530,6 +533,10 @@ class MonitorApp:
                         parts = s.split(" ", 4)
                         if len(parts) == 5:
                             self.events.put(("new", (parts[1], parts[2], parts[3], "1", parts[4])))
+                    elif s.startswith("PAGE_EVENT "):
+                        parts = s.split(" ", 2)
+                        if len(parts) == 3:
+                            self.events.put(("page", (parts[1], parts[2])))
                     elif s.startswith("PRICE_EVENT "):
                         parts = s.split(" ", 6)
                         if len(parts) == 7:
@@ -545,7 +552,7 @@ class MonitorApp:
             # Drop window: poll fast around the release time. Only when *every*
             # store is rate limited does the whole loop slow down; a single
             # limited store cools down on its own inside check_all.
-            active, _ = core.drop_window(datetime.now(), self.settings.get("drop"))
+            active, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"))
             base = core.drop_schedule(self.settings.get("drop"))["fast"] if active else self._interval
             self._wake.clear()
             self._wake.wait(base * backoff)
@@ -565,7 +572,8 @@ class MonitorApp:
             self._relay_digest, msg = core.relay_sync(
                 config, state, self.settings.get("relay_token", ""),
                 self.settings.get("relay_repo") or core.RELAY_REPO,
-                last_digest=None if force else getattr(self, "_relay_digest", None))
+                last_digest=None if force else getattr(self, "_relay_digest", None),
+                drops=self.settings.get("drop_events"))
             ok = True
         except Exception as e:  # noqa: BLE001 - never stop monitoring over a sync problem
             msg, ok = f"同步到網頁版失敗：{e}", False
@@ -626,6 +634,13 @@ class MonitorApp:
                     self.add_card(f"{'降價' if drop else '漲價'}　{store}",
                                   f"{title}\n{change}\n點此開啟商品頁",
                                   f"https://{store}/products/{handle}?variant={vid}", kind="price")
+                elif kind == "page":
+                    url, name = payload
+                    self.add_card(f"網頁有貨　{core.normalize_domain(url)}",
+                                  f"{name}\n非 Shopify 網頁監測：頁面看起來可以買了，請到官網確認。",
+                                  url, kind="restock", action=("打開網頁", url))
+                    if self._auto_open:
+                        self.open_url(url)
                 elif kind == "call":
                     payload()  # UI work handed over from a worker thread
                 elif kind == "dry":
@@ -788,6 +803,7 @@ class MonitorApp:
     # ---------- settings ----------
     def open_settings(self, tab=0):
         tk = self.tk
+        want_tab = tab
         from tkinter import messagebox, ttk
 
         existing = getattr(self, "_settings_win", None)
@@ -1440,8 +1456,194 @@ class MonitorApp:
             _orig_save()
 
         _btn(ntab, "儲存通知設定", do_save, primary=True).pack(pady=18)
+        self._build_pages_tab(nb, win, lbl)
         win.protocol("WM_DELETE_WINDOW", lambda: (save_prod_opts(), save_store_opts(quiet=True), win.destroy()))
-        nb.select(tab)
+        try:
+            nb.select(want_tab)
+        except tk.TclError:
+            pass
+
+
+    # ---------- settings tab 4: 發售日曆 + 非 Shopify 網頁 ----------
+    PAGE_STATUS = {"in": "✅ 有貨", "out": "⛔ 售完", "unknown": "❓ 看不出來"}
+
+    def _build_pages_tab(self, nb, win, lbl):
+        tk = self.tk
+        from tkinter import messagebox
+
+        ptab = tk.Frame(nb, bg=BG)
+        nb.add(ptab, text="日曆・網頁")
+        self._pages_tab = ptab
+
+        # -- 發售日曆 --
+        lbl(ptab, "發售日曆（到時間前後自動加快檢查；提前／持續／間隔沿用「搶購」分頁的發售倒數設定）").pack(
+            fill="x", padx=12, pady=(12, 2))
+        cal_list = tk.Listbox(ptab, height=5, activestyle="none")
+        cal_list.pack(fill="x", padx=12)
+        crow = tk.Frame(ptab, bg=BG)
+        crow.pack(fill="x", padx=12, pady=(6, 0))
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        date_var, time_var = tk.StringVar(value=tomorrow), tk.StringVar(value="11:00")
+        name_var, url_var = tk.StringVar(), tk.StringVar()
+        for text, var, width in (("日期", date_var, 11), ("時間", time_var, 6), ("名稱", name_var, 16)):
+            tk.Label(crow, text=text, bg=BG, fg=INK).pack(side="left")
+            tk.Entry(crow, textvariable=var, width=width).pack(side="left", padx=(2, 8))
+        urow = tk.Frame(ptab, bg=BG)
+        urow.pack(fill="x", padx=12, pady=(4, 0))
+        tk.Label(urow, text="網址（選填）", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(urow, textvariable=url_var).pack(side="left", fill="x", expand=True, padx=(2, 0))
+
+        def cal_refresh():
+            evs = core.drop_events(self.settings.get("drop_events"), datetime.now())
+            self.settings["drop_events"] = evs
+            cal_list.delete(0, "end")
+            for e in evs:
+                when = datetime.strptime(e["at"], "%Y-%m-%d %H:%M")
+                cal_list.insert("end", f"{when:%m/%d} {core.WEEKDAYS_ZH[when.weekday()]} {when:%H:%M}　{e['name']}"
+                                + ("　🔗" if e.get("url") else ""))
+            if not evs:
+                cal_list.insert("end", "（還沒有發售日。填日期、時間、名稱後按「加入日曆」）")
+            return evs
+
+        def cal_add():
+            url = url_var.get().strip()
+            if url and core.is_ticket_site(url):
+                messagebox.showwarning("不支援售票網站", "依台灣法規，本程式不做售票網站的監測或搶票工具。", parent=win)
+                return
+            entry = {"name": name_var.get().strip(), "at": f"{date_var.get().strip()} {time_var.get().strip()}", "url": url}
+            if not core.drop_events([entry]):
+                messagebox.showwarning("日期時間看不懂", "日期請填 2026-12-20，時間請填 11:00（這台電腦的時區）。", parent=win)
+                return
+            self.settings["drop_events"] = core.drop_events(
+                list(self.settings.get("drop_events") or []) + [entry], datetime.now())
+            save_settings(self.settings)
+            name_var.set("")
+            url_var.set("")
+            cal_refresh()
+
+        def cal_selected():
+            evs = core.drop_events(self.settings.get("drop_events"), datetime.now())
+            sel = cal_list.curselection()
+            return (evs, sel[0]) if sel and sel[0] < len(evs) else (evs, None)
+
+        def cal_remove():
+            evs, i = cal_selected()
+            if i is not None:
+                self.settings["drop_events"] = evs[:i] + evs[i + 1:]
+                save_settings(self.settings)
+                cal_refresh()
+
+        def cal_open():
+            evs, i = cal_selected()
+            if i is not None and evs[i].get("url"):
+                self.open_url(evs[i]["url"])
+
+        cbtn = tk.Frame(ptab, bg=BG)
+        cbtn.pack(fill="x", padx=12, pady=(6, 0))
+        _btn(cbtn, "加入日曆", cal_add, primary=True).pack(side="left")
+        _btn(cbtn, "刪除選取", cal_remove).pack(side="left", padx=6)
+        _btn(cbtn, "打開網址", cal_open).pack(side="left")
+        cal_refresh()
+
+        # -- 非 Shopify 網頁監測 --
+        lbl(ptab, "非 Shopify 網頁監測（Nike、New Balance 等官網：頁面出現購買按鈕就通知）").pack(
+            fill="x", padx=12, pady=(18, 2))
+        page_list = tk.Listbox(ptab, height=5, activestyle="none")
+        page_list.pack(fill="x", padx=12)
+        prow = tk.Frame(ptab, bg=BG)
+        prow.pack(fill="x", padx=12, pady=(6, 0))
+        purl, pname, piv = tk.StringVar(), tk.StringVar(), tk.StringVar(value="120")
+        tk.Label(prow, text="商品網址", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(prow, textvariable=purl).pack(side="left", fill="x", expand=True, padx=(2, 0))
+        prow2 = tk.Frame(ptab, bg=BG)
+        prow2.pack(fill="x", padx=12, pady=(4, 0))
+        tk.Label(prow2, text="名稱", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(prow2, textvariable=pname, width=20).pack(side="left", padx=(2, 8))
+        tk.Label(prow2, text="每", bg=BG, fg=INK).pack(side="left")
+        tk.Spinbox(prow2, from_=core.PAGE_MIN_INTERVAL, to=3600, increment=30, width=5, textvariable=piv).pack(side="left", padx=2)
+        tk.Label(prow2, text="秒檢查（最少 60 秒）", bg=BG, fg=INK).pack(side="left")
+
+        def page_rows():
+            cfg = core.load_config(self.config_path)
+            book = core.load_json(self.state_path, {}).get("_pages") or {}
+            return cfg, book
+
+        def page_refresh():
+            cfg, book = page_rows()
+            page_list.delete(0, "end")
+            for pg in cfg.get("pages") or []:
+                rec = book.get(pg["url"]) or {}
+                status = f"⚠️ {rec['error']}" if rec.get("error") else self.PAGE_STATUS.get(rec.get("status"), "⏳ 等待檢查")
+                page_list.insert("end", f"{status}　{pg['name']}　（每 {pg['interval']} 秒）")
+            if not cfg.get("pages"):
+                page_list.insert("end", "（還沒有網頁。Shopify 商店請用「商店與商品」分頁，比較準）")
+
+        def page_add():
+            try:
+                page = core.clean_page({"url": purl.get(), "name": pname.get(), "interval": piv.get()})
+            except ValueError as e:
+                messagebox.showwarning("無法加入", str(e), parent=win)
+                return
+            if "/products/" in page["url"]:
+                if not messagebox.askyesno("可能是 Shopify 商店",
+                                           "這個網址看起來是 Shopify 商品頁，用「商店與商品」分頁加入會更準（分得出尺寸、可直接結帳）。\n仍要用網頁監測嗎？",
+                                           parent=win):
+                    return
+            cfg = core.load_config(self.config_path)
+            cfg["pages"] = core.clean_pages([p for p in cfg.get("pages") or [] if p["url"] != page["url"]] + [page])
+            core.save_json(self.config_path, cfg)
+            purl.set("")
+            pname.set("")
+            page_refresh()
+            page_check(page["url"])
+
+        def page_selected():
+            cfg = core.load_config(self.config_path)
+            pages = cfg.get("pages") or []
+            sel = page_list.curselection()
+            return cfg, (pages[sel[0]] if sel and sel[0] < len(pages) else None)
+
+        def page_remove():
+            cfg, page = page_selected()
+            if page:
+                cfg["pages"] = [p for p in cfg["pages"] if p["url"] != page["url"]]
+                core.save_json(self.config_path, cfg)
+                page_refresh()
+
+        def page_check(url=None):
+            if url is None:
+                _, page = page_selected()
+                url = page and page["url"]
+            if not url:
+                return
+
+            def work():
+                cfg = core.load_config(self.config_path)
+                one = {"pages": [p for p in cfg.get("pages") or [] if p["url"] == url]}
+                state = core.load_json(self.state_path, {})
+                book = state.setdefault("_pages", {})
+                tmp = {"_pages": {url: book.get(url, {})}}
+                core.check_pages(one, tmp, self.webhook(), log=lambda *a: None, telegram=self.telegram(),
+                                 honor_intervals=False)
+                rec = tmp["_pages"].get(url) or {}
+                state = core.load_json(self.state_path, {})
+                state.setdefault("_pages", {})[url] = rec
+                core.save_json(self.state_path, state)
+                msg = (f"讀取失敗：{rec['error']}（這個網站擋掉程式讀取，只能手動看）" if rec.get("error")
+                       else f"{self.PAGE_STATUS.get(rec.get('status'), '')}：{rec.get('reason', '')}")
+                self.events.put(("call", lambda: (page_refresh() if page_list.winfo_exists() else None,
+                                                  self.add_card("網頁監測", f"{url}\n{msg}", url, kind="info"))))
+            threading.Thread(target=work, daemon=True).start()
+
+        pbtn = tk.Frame(ptab, bg=BG)
+        pbtn.pack(fill="x", padx=12, pady=(6, 0))
+        _btn(pbtn, "加入網頁監測", page_add, primary=True).pack(side="left")
+        _btn(pbtn, "刪除選取", page_remove).pack(side="left", padx=6)
+        _btn(pbtn, "立即檢查", page_check).pack(side="left")
+        tk.Label(ptab, text="判斷方式：先看頁面標示的庫存（schema.org），再看有沒有「加入購物車／Sold out」等字。"
+                 "有些網站要開瀏覽器才看得到按鈕、或會擋程式讀取，那就只能手動看。不支援售票網站。",
+                 bg=BG, fg=MUTED, font=(SANS, 9), wraplength=560, justify="left", anchor="w").pack(fill="x", padx=12, pady=(6, 0))
+        page_refresh()
 
 
 def main(config_path=core.DEFAULT_CONFIG, state_path=core.DEFAULT_STATE):

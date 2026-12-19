@@ -21,6 +21,9 @@
   - **收件資料預填**：Email、姓名、地址、電話帶進結帳頁（只存本機，不存卡號）。
   - **用自己的 Chrome / Edge 開**：可指定瀏覽器設定檔，存好的地址、Google Pay、Shop Pay 會自動跳出。
   - **發售倒數模式**：設定每週發售時間，前後幾分鐘內自動加快檢查（最快 3 秒），平常放慢。
+  - **發售日曆**：記下個別商品的發售日期時間（設定 →「日曆・網頁」），到點前後同樣自動加速；開啟同步時也會顯示在網頁版。
+- **非 Shopify 網頁監測（桌面版）**：Nike、New Balance 等官網的商品頁，最少每 60 秒讀一次（誠實的 User-Agent，不繞過防護），依頁面標示的庫存（schema.org）或「加入購物車／Sold out」等字判斷，變成有貨時通知。不支援售票網站。
+- **網頁版發售日曆**：「發售日曆」按鈕記下發售時間，倒數、開賣前 2 分鐘提醒（網頁開著時），可下載 .ics 加到手機行事曆（開賣前 5 分鐘提醒）。
   - **計時紀錄**與**演練結帳**：記下「偵測到補貨 → 開啟結帳頁」花幾秒；演練會實際開一次結帳頁但不付款。
 
 ## 桌面程式（推薦給一般使用者）
@@ -80,9 +83,15 @@ python3 -m skylrk_monitor telegram-chat-id --token <token>
       "targets": [{ "handle": "domo", "label": "DOMO (S)", "variants": [], "quantity": 1,
                     "size_priority": ["L", "M", "S"] }]
     }
+  ],
+  "pages": [
+    { "url": "https://www.nike.com/tw/t/...", "name": "Air X", "interval": 120,
+      "in_words": ["加入購物車"], "out_words": ["售完"] }
   ]
 }
 ```
+
+`pages`（選填）是非 Shopify 網頁監測；`in_words`／`out_words` 不填就用內建的常見字。
 
 舊格式（`{"store": ..., "targets": [...]}`）載入時自動轉換；`state.json` 也會自動轉成每家店一個區塊。
 
