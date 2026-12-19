@@ -687,8 +687,14 @@ def catalog_snapshot(catalog, state, now_iso, recent_days=SOON_GUESS_DAYS, limit
             pub_age = _iso_age_days(now, pub) if pub else None
             recent = (seen_age is not None and seen_age <= recent_days
                       and (pub_age is None or pub_age <= recent_days))
-        if not avail and (h in soon_handles or upcoming_hint(p) or (recent and h not in ever)):
-            entry["soon"] = True
+        if not avail:
+            # why: col = shop's upcoming collection, tag = labelled in title/tags,
+            # new = just published and never seen in stock (a guess)
+            why = ("col" if h in soon_handles else "tag" if upcoming_hint(p)
+                   else "new" if recent and h not in ever else "")
+            if why:
+                entry["soon"] = True
+                entry["why"] = why
         snap.append(entry)
     handles = {e["h"] for e in snap} | {p.get("handle") for p in catalog if p.get("_stub") and p.get("handle")}
     state["_ever_avail"] = sorted(ever & handles)

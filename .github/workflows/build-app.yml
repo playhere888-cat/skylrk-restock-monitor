@@ -111,26 +111,51 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           code=$(git log -1 --format=%ct -- app.py skylrk_monitor pyproject.toml)
-          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/desktop-v1" --jq '.assets[]|.name+" "+.updated_at')
-          for pair in $ASSETS; do
-            at=$(echo "$assets" | awk -v n="${pair#*=}" '$1==n{print $2}')
-            if [ -z "$at" ] || [ "$(date -u -d "$at" +%s)" -lt "$code" ]; then
-              echo "${pair#*=} not rebuilt yet; version.json unchanged (the schedule retries)."; exit 0
-            fi
-          done
-          python3 - <<'PY'
-          import json
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/desktop-v1" --jq '[.assets[]|{name,updated_at}]' > /tmp/assets.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[]|{name,conclusion,steps:(.steps|length)}]' > /tmp/jobs.json
+          # Writes docs/build-status.json (shown on the download page) and bumps
+          # version.json once every download is built from the latest code.
+          CODE="$code" python3 - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          code = int(os.environ["CODE"])
+          assets = {a["name"]: a["updated_at"] for a in json.load(open("/tmp/assets.json"))}
+          jobs = {j["name"]: j for j in json.load(open("/tmp/jobs.json"))}
           rel = json.load(open("packaging/release.json", encoding="utf-8"))
           cur = json.load(open("version.json", encoding="utf-8"))
-          if cur.get("version") != rel["version"]:
+          status, done, lines = {}, True, ["| 下載檔 | 上傳時間 | 狀態 |", "|---|---|---|"]
+          for pair in os.environ["ASSETS"].split():
+              os_name, name = pair.split("=", 1)
+              at = assets.get(name)
+              ok = bool(at) and datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() >= code
+              job = jobs.get(f"build ({os_name})") or {}
+              if ok:
+                  state = "ok"
+              elif job.get("conclusion") == "cancelled" and not job.get("steps"):
+                  state = "queue"      # GitHub never gave the job a machine
+              elif job.get("conclusion") in ("failure", "timed_out", "cancelled"):
+                  state = "fail"
+              else:
+                  state = "wait"
+              done = done and ok
+              status[name] = {"at": at, "state": state}
+              lines.append(f"| {name} | {at or '—'} | {state} |")
+          if done and cur.get("version") != rel["version"]:
               cur.update(version=rel["version"], notes=rel["notes"])
               json.dump(cur, open("version.json", "w", encoding="utf-8"), ensure_ascii=False)
               print("version.json ->", rel["version"])
+          live = cur.get("version")
+          out = {"target": rel["version"], "live": live, "assets": status,
+                 "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")}
+          json.dump(out, open("docs/build-status.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          lines.append(f"\n目標版本 {rel['version']}，目前提供 {live}" + ("" if done else "（還有檔案沒更新；排程每 3 小時重試）"))
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
           PY
-          git add version.json
+          git add version.json docs/build-status.json
           if ! git diff --cached --quiet; then
             git config user.name "restock-monitor"
             git config user.email "restock-monitor@users.noreply.github.com"
-            git commit -m "Offer desktop app update"
+            git commit -m "Update desktop build status"
             git pull --rebase origin main && git push
           fi

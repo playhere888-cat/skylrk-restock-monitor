@@ -702,6 +702,9 @@ class CatalogSnapshotTests(unittest.TestCase):
         jacket["published_at"] = "2026-12-13T11:00:00-05:00"
         snap = core.catalog_snapshot([jacket], state, "2026-12-14T00:00:00+00:00")
         self.assertTrue(snap[0].get("soon"), "just published, never in stock -> upcoming")
+        self.assertEqual(snap[0]["why"], "new")
+        snap = core.catalog_snapshot([jacket], state, "2026-12-14T00:00:00+00:00", soon_handles={"bomber"})
+        self.assertEqual(snap[0]["why"], "col")
 
     def test_check_once_stores_snapshot(self):
         orig = (core.fetch_catalog, core.fetch_product_json)

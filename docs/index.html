@@ -100,6 +100,7 @@
   .site .rm { border:0; background:#eef2f8; border-radius:50%; width:20px; height:20px; font-size:11px; cursor:pointer; color:#5a6b80; padding:0; }
   .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
   .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
+  .meta .why { color:#6b7a90; font-size:12px; }
   .badge.soon { background:#efe7ff; color:#6d3fd1; }
   .badge.quick { background:#fff3d6; color:#9a6200; }
   .linkbtn { border:0; background:none; color:#5a6b80; font-size:12px; text-decoration:underline; cursor:pointer; padding:0 0 0 6px; }
@@ -326,7 +327,7 @@ const fixImgW = (img, w) => {
 // Compact catalog entries from state.json ({h,t,img,pub,v,soon}) -> grid items.
 const catToItems = arr => (arr || []).map(p => ({ handle: p.h, title: p.t, img: fixImgW(p.img, 420), imgs: p.img ? [fixImgW(p.img, 420)] : [], pub: p.pub,
   price: Math.min(...(p.v || []).map(v => v[3]).filter(x => x > 0), Infinity), inCount: (p.v || []).filter(v => v[2]).length,
-  total: (p.v || []).length, soon: !!p.soon,
+  total: (p.v || []).length, soon: !!p.soon, why: p.why || "",
   vars: (p.v || []).map(([id, t, av]) => ({ id: String(id), title: t && t !== "Default Title" ? t : "單一款式", available: !!av })) }));
 let catalogHandles = new Set();
 let catalogItems = [];
@@ -354,10 +355,11 @@ async function fetchExternal(key) {
     const inNow = rows.some(r => r.available);
     const tags = Array.isArray(j.tags) ? j.tags.join(" ") : String(j.tags || "");
     const rec = sites.find(x => x.host === host);
-    const soon = !inNow && (SOON_HINTS.some(h => `${j.title} ${tags}`.toLowerCase().includes(h)) || !!rec?.soonSet?.includes(handle));
+    const why = inNow ? "" : rec?.soonSet?.includes(handle) ? "col" : SOON_HINTS.some(h => `${j.title} ${tags}`.toLowerCase().includes(h)) ? "tag" : "";
+    const soon = !!why;
     const prev = extCache[key];
     if (prev?.ok && !prev.rows.some(r => r.available) && inNow) restockAlert(j.title || handle, key);
-    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img, rows, soon };
+    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img, rows, soon, why };
   } catch {
     const p = ghStore(host)?.cat.get(handle);
     extCache[key] = p ? { at: Date.now(), ok: true, gh: true, title: p.t || handle, img: fixImgW(p.img, 168),
@@ -523,7 +525,7 @@ async function load() {
     lastSoon = [...cat.values()].filter(p => p.soon).sort((a, b) => String(b.pub).localeCompare(String(a.pub))).map(p => {
       const rows = catRows(p).sort(variantSort);
       return { handle: p.h, title: p.t, rows, inCount: rows.filter(r => r.available).length, img: fixImg(p.img), pub: p.pub,
-               soon: true, quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
+               soon: true, why: p.why || "", quick: quick.includes(p.h), currency: config.currency || "", qty: 1, tprio: [], sprio: config.sizePriority || [], search: "" };
     });
     catalogHandles = new Set(cat.keys());
     catalogItems = catToItems([...cat.values()]);
@@ -681,9 +683,9 @@ function render() {
       <div class="head">${c.img ? `<a href="${url}"><img class="thumb" src="${esc(c.img)}" alt="${esc(c.title)}" loading="lazy"></a>` : ""}<div class="info">
       <h2><a href="${url}">${esc(c.title)}</a>${c.auto ? " 🆕" : ""}${c.soon ? `<span class="badge soon">即將發售</span>` : ""}${c.quick && !showSoon ? `<span class="badge quick">⭐ 快選</span>` : ""}${c.ext ? `<span class="badge host">${esc(host)}</span>` : ""}</h2>
       <div class="meta">${c.rows.length
-        ? `價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　${c.soon && !c.inCount ? "尚未開賣" : `有貨 ${c.inCount}/${c.rows.length} 款式`}`
+        ? `價格 ${fmtPrice(minPrice)} ${esc(c.currency)}${priceRange ? " 起" : ""}　·　${c.soon && !c.inCount ? `尚未開賣${WHY_TEXT[c.why] ? `<span class="why">（${WHY_TEXT[c.why]}）</span>` : ""}` : `有貨 ${c.inCount}/${c.rows.length} 款式`}`
         : c.ext ? (c.checking ? "讀取庫存中…" : extBlockedNote(host))
-        : "還沒在商店目錄找到，上架後會自動顯示"}${c.pub && showSoon ? `　·　上架 ${new Date(c.pub).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" })}` : ""}${c.quick && !showSoon ? `<button class="linkbtn" data-unquick="${esc(c.handle)}">移除快選</button>` : ""}</div>
+        : "還沒在商店目錄找到，上架後會自動顯示"}${c.pub && showSoon ? `　·　頁面公開 ${new Date(c.pub).toLocaleDateString("zh-TW", { month: "numeric", day: "numeric" })}` : ""}${c.quick && !showSoon ? `<button class="linkbtn" data-unquick="${esc(c.handle)}">移除快選</button>` : ""}</div>
       <div class="variants">${c.rows.map(r => r.available
         ? `<button type="button" class="v in${pickIds.includes(String(r.id)) ? " sel" : ""}" data-handle="${esc(c.handle)}" data-id="${r.id}" aria-pressed="${pickIds.includes(String(r.id))}">${esc(r.label)}${pickIds.includes(String(r.id)) ? " ✓" : ""}</button>`
         : `<span class="v"><a href="${url}?variant=${r.id}">${esc(r.label)}</a></span>`).join("")}</div>
@@ -829,6 +831,8 @@ async function siteSoonHandles(host, rec) {
 }
 // products.json -> grid items; updates the site's first-seen / ever-in-stock memory to flag 即將發售.
 const SOON_GUESS_DAYS = 3;
+// Why a product is shown as 尚未開賣 (shown on the card so a wrong guess is easy to spot).
+const WHY_TEXT = { col: "依據：店家的即將發售分類", tag: "依據：標題或標籤寫即將發售", new: `依據：${SOON_GUESS_DAYS} 天內新上架、還沒看過有貨，可能已秒殺，請到官網確認` };
 function itemsFromProducts(products, rec, soonSet = new Set(rec.soonSet || [])) {
   const now = new Date().toISOString();
   const first = !rec.seen;
@@ -849,11 +853,12 @@ function itemsFromProducts(products, rec, soonSet = new Set(rec.soonSet || [])) 
     const pubAt = Date.parse(p.published_at || p.created_at || "");
     const fresh = seenAt !== "baseline" && (Date.now() - Date.parse(seenAt)) < SOON_GUESS_DAYS * 864e5
                   && (isNaN(pubAt) || Date.now() - pubAt < SOON_GUESS_DAYS * 864e5);
+    const why = avail ? "" : soonSet.has(p.handle) ? "col" : hint ? "tag" : fresh && !ever.has(p.handle) ? "new" : "";
     const prices = vs.map(v => Math.round(parseFloat(v.price) * 100)).filter(x => x > 0);
     const imgs = (p.images || []).slice(0, 6).map(x => shopImg(x?.src)).filter(Boolean);
     return { handle: p.handle, title: p.title || p.handle, img: imgs[0] || "", imgs, pub: p.published_at || p.created_at || "",
              price: prices.length ? Math.min(...prices) : Infinity, inCount: vs.filter(v => v.available).length, total: vs.length,
-             soon: !avail && (soonSet.has(p.handle) || hint || (fresh && !ever.has(p.handle))),
+             soon: !!why, why,
              vars: vs.map(v => ({ id: String(v.id), title: v.title && v.title !== "Default Title" ? v.title : "單一款式", available: !!v.available })) };
   });
   for (const h of Object.keys(rec.seen)) if (!handles.has(h)) delete rec.seen[h];
@@ -972,7 +977,7 @@ function extSoonCards() {
   const ghSoon = [...ghStores.values()].map(g => g.items.filter(it => it.soon).map(it => ({ ...it, host: g.domain })));
   const quickSoon = quick.filter(k => k.includes("/") && extCache[k]?.soon).map(k => {
     const [host, handle] = k.split("/"), x = extCache[k];
-    return [{ handle, host, title: x.title, img: x.img, pub: "", price: Math.min(...x.rows.map(r => r.price).filter(p => p > 0), Infinity),
+    return [{ handle, host, title: x.title, img: x.img, pub: "", why: x.why || "", price: Math.min(...x.rows.map(r => r.price).filter(p => p > 0), Infinity),
               vars: x.rows.map(r => ({ id: r.id, title: r.label, available: r.available })) }];
   });
   ghSoon.push(...quickSoon);
@@ -982,7 +987,7 @@ function extSoonCards() {
     seenKeys.add(key);
     const rows = it.vars.map(v => ({ label: v.title, id: v.id, price: it.price, available: v.available }));
     out.push({ handle: key, host: it.host, ext: it.host !== STORE, title: it.title, rows, inCount: 0, img: it.img, pub: it.pub,
-               soon: true, quick: quick.includes(key), currency: "", qty: 1, tprio: [], sprio: [], search: it.host });
+               soon: true, why: it.why || "", quick: quick.includes(key), currency: "", qty: 1, tprio: [], sprio: [], search: it.host });
   }
   return out;
 }
