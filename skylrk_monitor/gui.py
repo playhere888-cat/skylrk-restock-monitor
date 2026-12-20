@@ -180,6 +180,7 @@ class MonitorApp:
         self._limited_shown = False
         self._auto_open = bool(self.settings.get("auto_open_checkout", True))  # thread-safe mirror
         self._drop_active = False
+        self._event_status = {}   # 發售日曆 entries with a product link: live stock state
 
         root.title(core.APP_NAME)
         root.geometry("600x760")
@@ -355,7 +356,7 @@ class MonitorApp:
     # ---------- drop countdown ----------
     def _tick_drop(self):
         events = self.settings.get("drop_events")
-        active, when = core.drop_window(datetime.now(), self.settings.get("drop"), events)
+        active, when = core.drop_window(datetime.now(), self.settings.get("drop"), events, self._event_status)
         sch = core.drop_schedule(self.settings.get("drop"))
         ev = core.next_drop_event(datetime.now(), events, self.settings.get("drop"))
         name = f"{ev['name']}・" if ev and when and ev["when"] == when else ""
@@ -532,7 +533,7 @@ class MonitorApp:
             lines = []
             backoff = 1
             started = time.time()
-            in_drop, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"))
+            in_drop, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"), self._event_status)
             try:
                 config = core.load_config(self.config_path)
                 state = core.load_json(self.state_path, {})
@@ -540,6 +541,7 @@ class MonitorApp:
                                        telegram=self.telegram(), event_log=core.DEFAULT_EVENT_LOG,
                                        honor_intervals=not in_drop)
                 core.save_json(self.state_path, state)
+                self._check_event_statuses()
                 self._maybe_relay(config, state)
                 backoff = core.backoff_factor(state)
                 self.events.put(("health", dict(state.get("_health") or {}, backoff=backoff)))
@@ -577,10 +579,26 @@ class MonitorApp:
             # Drop window: poll fast around the release time. Only when *every*
             # store is rate limited does the whole loop slow down; a single
             # limited store cools down on its own inside check_all.
-            active, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"))
+            active, _ = core.drop_window(datetime.now(), self.settings.get("drop"), self.settings.get("drop_events"), self._event_status)
             base = core.drop_schedule(self.settings.get("drop"))["fast"] if active else self._interval
             self._wake.clear()
             self._wake.wait(base * backoff)
+
+    def _check_event_statuses(self):
+        """Worker thread: update the 發售日曆 entries that link a Shopify product."""
+        try:
+            changes = core.check_event_statuses(self.settings.get("drop_events"), self._event_status, datetime.now())
+        except Exception:  # noqa: BLE001
+            return
+        for e, old, new, rec in changes:
+            self.events.put(("evstatus", (e, old, new, dict(rec))))
+        now = datetime.now()
+        for e in core.drop_events(self.settings.get("drop_events"), now):
+            rec = self._event_status.get(core.event_key(e))
+            if core.event_late(now, e, rec) and not rec.get("late_told"):
+                rec["late_told"] = True
+                self.events.put(("evstatus", (e, rec.get("state"), "late", dict(rec))))
+        self.events.put(("call", lambda: getattr(self, "_cal_refresh", lambda: None)()))
 
     RELAY_EVERY = 600  # seconds between uploads to the web page (only when something changed)
 
@@ -659,6 +677,27 @@ class MonitorApp:
                     self.add_card(f"{'降價' if drop else '漲價'}　{store}",
                                   f"{title}\n{change}\n點此開啟商品頁",
                                   f"https://{store}/products/{handle}?variant={vid}", kind="price")
+                elif kind == "evstatus":
+                    e, old, new, rec = payload
+                    url = e.get("url", "")
+                    if new == "live":
+                        title, body = "真的開賣了", f"{e['name']}\n有貨 {rec.get('in', 0)}/{rec.get('total', 0)} 款式，快去結帳。"
+                        if self._auto_open and url:
+                            self.open_url(url)
+                    elif new == "late":
+                        title = "時間到了但還沒開賣"
+                        body = f"{e['name']}\n店家可能延後，接下來 {core.EVENT_LATE_MINUTES} 分鐘繼續加速檢查，開賣會通知你。"
+                    elif new == "soldout":
+                        title, body = "已售完", f"{e['name']}"
+                    else:
+                        title, body = "商品頁上架了（還沒開賣）", f"{e['name']}"
+                    self.add_card(f"發售日曆・{title}", body, url, kind="restock" if new == "live" else "checkout",
+                                  action=("打開商品頁", url) if url else None)
+                    if new in ("live", "late"):
+                        hook, tg = self.webhook(), self.telegram()
+                        if hook or tg:
+                            threading.Thread(target=lambda t=title, b=body.replace("\n", "　"), u=url:
+                                             core.push_reminder(hook, tg, f"⏰ {t}", b, u), daemon=True).start()
                 elif kind == "page":
                     url, name = payload
                     self.add_card(f"網頁有貨　{core.normalize_domain(url)}",
@@ -1501,7 +1540,7 @@ class MonitorApp:
         self._pages_tab = ptab
 
         # -- 發售日曆 --
-        lbl(ptab, "發售日曆（到時間前後自動加快檢查；提前／持續／間隔沿用「搶購」分頁的發售倒數設定）").pack(
+        lbl(ptab, "發售日曆（到時間前後自動加快檢查；網址填 Shopify 商品頁的話，監測中會自動更新：還沒上架→即將發售→開賣中→已售完）").pack(
             fill="x", padx=12, pady=(12, 2))
         cal_list = tk.Listbox(ptab, height=5, activestyle="none")
         cal_list.pack(fill="x", padx=12)
@@ -1534,8 +1573,9 @@ class MonitorApp:
             cal_list.delete(0, "end")
             for e in evs:
                 when = datetime.strptime(e["at"], "%Y-%m-%d %H:%M")
+                st = core.event_status_text(self._event_status.get(core.event_key(e)))
                 cal_list.insert("end", f"{when:%m/%d} {core.WEEKDAYS_ZH[when.weekday()]} {when:%H:%M}　{e['name']}"
-                                + ("　🔗" if e.get("url") else "")
+                                + (f"　{st}" if st else "　🔗" if e.get("url") else "")
                                 + (f"　🎟 抽籤截止 {e['raffle_end'][5:].replace('-', '/')}" if e.get("raffle_end")
                                    else "　🎟 抽籤" if e.get("raffle_url") else ""))
             if not evs:
@@ -1580,6 +1620,7 @@ class MonitorApp:
             if i is not None and evs[i].get(key):
                 self.open_url(evs[i][key])
 
+        self._cal_refresh = lambda: cal_refresh() if cal_list.winfo_exists() else None
         cbtn = tk.Frame(ptab, bg=BG)
         cbtn.pack(fill="x", padx=12, pady=(6, 0))
         _btn(cbtn, "加入日曆", cal_add, primary=True).pack(side="left")

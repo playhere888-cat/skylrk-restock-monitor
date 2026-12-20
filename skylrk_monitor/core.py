@@ -906,7 +906,7 @@ SHARE_URL = "https://playhere888-cat.github.io/skylrk-restock-monitor/share.html
 # Desktop app version. Bump together with version.json in the repo root on
 # every desktop release; installed apps compare against version.json and
 # remind the user in-app when a newer build is published.
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 VERSION_URL = "https://raw.githubusercontent.com/playhere888-cat/skylrk-restock-monitor/main/version.json"
 
 
@@ -2026,6 +2026,93 @@ def calendar_reminders(now, events, sent, grace_minutes=5):
     return due
 
 
+# ----- 發售狀態自動更新：日曆裡填了 Shopify 商品網址的那幾筆 -----
+EVENT_STATES = {"unlisted": "還沒上架", "soon": "即將發售", "live": "開賣中", "soldout": "已售完", "error": "讀不到"}
+EVENT_LATE_MINUTES = 60    # keep the fast checks this long after the time if it has not gone on sale
+
+
+def event_product(e):
+    """(domain, handle) when the calendar entry links a product page, else None."""
+    m = re.match(r"^https?://([^/]+)/(?:[a-z]{2}(?:-[a-z]{2})?/)?products/([A-Za-z0-9_-]+)", str((e or {}).get("url") or ""), re.I)
+    if not m:
+        return None
+    try:
+        return normalize_domain(m.group(1)), m.group(2).lower()
+    except ValueError:
+        return None
+
+
+def event_key(e):
+    return f"{e.get('at')}|{e.get('name')}"
+
+
+def check_event_statuses(events, book, now, fetch=None, now_ts=None, window_every=0, idle_every=600):
+    """Read the stock of every calendar entry that links a Shopify product and
+    keep it in `book` ({key: {state, in, total, ever, checked_ts}}). Around the
+    drop (1 hour before to 2 hours after) it reads every call; otherwise at most
+    every `idle_every` seconds. Returns [(entry, old_state, new_state, rec)] for
+    changes worth a notification (went on sale / sold out / page appeared)."""
+    now_ts = time.time() if now_ts is None else now_ts
+    naive = now.replace(tzinfo=None)
+    changes, keep = [], set()
+    for e in drop_events(events, now):
+        prod = event_product(e)
+        if not prod:
+            continue
+        key = event_key(e)
+        keep.add(key)
+        rec = book.setdefault(key, {})
+        at = datetime.strptime(e["at"], "%Y-%m-%d %H:%M")
+        near = at - timedelta(hours=1) <= naive <= at + timedelta(hours=2)
+        last = rec.get("checked_ts")
+        if isinstance(last, (int, float)) and now_ts - last < (window_every if near else idle_every) - 1:
+            continue
+        rec["checked_ts"] = round(now_ts, 1)
+        old = rec.get("state")
+        try:
+            product = (fetch or (lambda d, h: fetch_product_json(d, h, retries=1)))(*prod)
+        except urllib.error.HTTPError as err:
+            new = "unlisted" if err.code == 404 else "error"
+            rec["error"] = "" if err.code == 404 else f"HTTP {err.code}"
+            product = None
+        except Exception as err:  # noqa: BLE001
+            new, rec["error"], product = "error", str(err)[:80], None
+        if product is not None:
+            rec.pop("error", None)
+            vs = product.get("variants") or []
+            rec["in"] = sum(1 for v in vs if v.get("available"))
+            rec["total"] = len(vs)
+            if rec["in"]:
+                rec["ever"] = True
+            new = "live" if rec["in"] else ("soldout" if rec.get("ever") else "soon")
+        if new == "error" and old:
+            continue  # keep the last good state; a blip is not news
+        rec["state"] = new
+        if old and old != new and new in ("live", "soldout", "soon"):
+            changes.append((e, old, new, rec))
+    for k in [k for k in book if k not in keep]:
+        del book[k]
+    return changes
+
+
+def event_late(now, e, rec):
+    """True while the drop time has passed but the product is not on sale yet
+    (shop running late): the caller keeps checking fast for a while."""
+    at = datetime.strptime(e["at"], "%Y-%m-%d %H:%M")
+    naive = now.replace(tzinfo=None)
+    return bool(rec) and rec.get("state") in ("soon", "unlisted") and at < naive <= at + timedelta(minutes=EVENT_LATE_MINUTES)
+
+
+def event_status_text(rec):
+    if not rec or not rec.get("state"):
+        return ""
+    st = rec["state"]
+    if st == "live":
+        return f"🟢 開賣中・有貨 {rec.get('in', 0)}/{rec.get('total', 0)}"
+    return {"unlisted": "⚪ 還沒上架", "soon": "🟣 即將發售（還沒開賣）", "soldout": "⛔ 已售完",
+            "error": f"⚠️ 讀不到（{rec.get('error', '')}）"}.get(st, st)
+
+
 def push_reminder(webhook_url, telegram, title, body, url=""):
     """Send a calendar reminder to Discord and/or Telegram (the phone push).
     Returns the list of channels it reached."""
@@ -2048,7 +2135,7 @@ def next_drop_event(now, events, raw=None):
     return None
 
 
-def drop_window(now, raw, events=None):
+def drop_window(now, raw, events=None, statuses=None):
     """(active, drop_time) for local datetime `now`: active while inside
     [drop - before, drop + after] of the weekly drop time or of any 發售日曆
     entry; otherwise drop_time is the next drop (None when there is none)."""
@@ -2057,6 +2144,8 @@ def drop_window(now, raw, events=None):
     for e in drop_events(events, now):
         at = datetime.strptime(e["at"], "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
         if at - timedelta(minutes=sch["before"]) <= now <= at + timedelta(minutes=sch["after"]):
+            return True, at
+        if statuses and event_late(now, e, statuses.get(event_key(e))):
             return True, at
         if at - timedelta(minutes=sch["before"]) > now and (nxt is None or at < nxt):
             nxt = at

@@ -39,6 +39,9 @@
   .cal-form .lbl { display:flex; flex-direction:column; font-size:12px; color:#33475e; gap:3px; }
   .cal-form .hint { margin:0; font-size:12px; color:#6b7a90; }
   .cal-item .rf { font-size:13px; color:#a35d00; }
+  .cal-item .evst { font-size:13px; font-weight:700; color:#33475e; }
+  .cal-item .evst.live { color:#0a7d2c; }
+  .cal-item .evst.late { color:#a35d00; }
   .tg-steps { margin:6px 0 0; padding-left:20px; font-size:14px; line-height:1.65; }
   .tg-steps code { background:#eef2f8; border-radius:4px; padding:0 4px; }
   .cal-item { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; border-top:1px solid #e3e9f2; padding:10px 0; }
@@ -343,26 +346,58 @@ async function fetchExternal(key) {
     const why = inNow ? "" : rec?.soonSet?.includes(handle) ? "col" : SOON_HINTS.some(h => `${j.title} ${tags}`.toLowerCase().includes(h)) ? "tag" : "";
     const soon = !!why;
     const prev = extCache[key];
-    if (prev?.ok && !prev.rows.some(r => r.available) && inNow) restockAlert(j.title || handle, key);
-    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img, rows, soon, why };
-  } catch {
+    if (inNow && (prev?.unlisted || (prev?.ok && !prev.rows.some(r => r.available)))) restockAlert(j.title || handle, key);
+    extCache[key] = { at: Date.now(), ok: true, title: j.title || handle, img, rows, soon, why, ever: !!(prev?.ever || inNow) };
+  } catch (err) {
+    const prev = extCache[key];
+    if (String(err?.message) === "404") { extCache[key] = { at: Date.now(), ok: false, unlisted: true, ever: !!prev?.ever }; return; }
     const p = ghStore(host)?.cat.get(handle);
-    extCache[key] = p ? { at: Date.now(), ok: true, gh: true, title: p.t || handle, img: fixImgW(p.img, 168),
-      rows: (p.v || []).map(([id, t, av, price]) => ({ label: t && t !== "Default Title" ? t : "單一款式", id: String(id), price, available: !!av })) }
-      : { at: Date.now(), ok: false, gh: !!ghStore(host) };
+    const rows = p ? (p.v || []).map(([id, t, av, price]) => ({ label: t && t !== "Default Title" ? t : "單一款式", id: String(id), price, available: !!av })) : [];
+    const inNow = rows.some(r => r.available);
+    if (p && inNow && (prev?.unlisted || (prev?.ok && !prev.rows.some(r => r.available)))) restockAlert(p.t || handle, key);
+    extCache[key] = p ? { at: Date.now(), ok: true, gh: true, title: p.t || handle, img: fixImgW(p.img, 168), rows, ever: !!(prev?.ever || inNow) }
+      : { at: Date.now(), ok: false, gh: !!ghStore(host), ever: !!prev?.ever };
   }
 }
+// 發售日曆 entries that link a Shopify product page: their stock is tracked like quick picks.
+function calProductKey(d) {
+  const m = String(d.url || "").match(/^https?:\/\/([^/]+)\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?products\/([A-Za-z0-9_-]+)/i);
+  if (!m) return "";
+  const host = m[1].toLowerCase().replace(/^www\./, ""), handle = m[2].toLowerCase();
+  return hostKey(host) === hostKey(STORE) ? handle : extKey(host, handle);
+}
+function calStatus(d) {
+  const key = calProductKey(d);
+  if (!key) return null;
+  let x;
+  if (!key.includes("/")) {
+    const it = catalogItems.find(i => i.handle === key);
+    x = it ? { ok: true, rows: it.vars.map(v => ({ available: v.available })), ever: it.inCount > 0 } : { ok: false, unlisted: true };
+  } else x = extCache[key];
+  if (!x) return { text: "⏳ 讀取狀態中…", cls: "" };
+  const late = Date.now() > dropTime(d) && Date.now() - dropTime(d) < 60 * 6e4;
+  if (x.ok) {
+    const n = x.rows.filter(r => r.available).length;
+    if (n) return { text: `🟢 開賣中・有貨 ${n}/${x.rows.length}`, cls: "live" };
+    if (x.ever) return { text: "⛔ 已售完", cls: "" };
+    return late ? { text: "⚠️ 時間到了但還沒開賣（店家可能延後，繼續盯著）", cls: "late" } : { text: "🟣 即將發售（還沒開賣）", cls: "" };
+  }
+  if (x.unlisted) return late ? { text: "⚠️ 時間到了但商品頁還沒上架", cls: "late" } : { text: "⚪ 商品頁還沒上架", cls: "" };
+  return { text: "⚠️ 網頁讀不到這家店的庫存（桌面程式監測中會更新）", cls: "" };
+}
 async function refreshExternal() {
-  const due = quick.filter(k => k.includes("/") && (!extCache[k] || Date.now() - extCache[k].at > 55000));
+  const calKeys = typeof allDrops === "function" ? allDrops().map(calProductKey).filter(k => k.includes("/")) : [];
+  const due = [...new Set(quick.concat(calKeys))].filter(k => k.includes("/") && (!extCache[k] || Date.now() - extCache[k].at > 55000));
   if (!due.length) return false;
   await Promise.all(due.map(fetchExternal));
   return true;
 }
 // A quick-pick product came into stock while the page is open: toast + (if allowed) a system notification.
 function restockAlert(title, key) {
-  toast(`🔔 ${title} 有貨了！到快選直接結帳。`);
+  const inQuick = quick.includes(key);
+  toast(inQuick ? `🔔 ${title} 有貨了！到快選直接結帳。` : `🟢 ${title} 真的開賣了！到發售日曆按「開官網」。`);
   try {
-    if ("Notification" in window && Notification.permission === "granted") new Notification("M&N BOT：有貨了", { body: title, tag: key });
+    if ("Notification" in window && Notification.permission === "granted") new Notification(inQuick ? "M&N BOT：有貨了" : "M&N BOT：真的開賣了", { body: title, tag: key });
     else if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
   } catch {}
 }
@@ -818,6 +853,14 @@ function setCal(on) {
 }
 const PAGE_ST = { in: "✅ 有貨", out: "⛔ 售完", unknown: "❓ 看不出來" };
 function renderCal(list) {
+  const old = document.getElementById("calForm");
+  const keep = old ? Object.fromEntries([...old.elements].filter(el => el.name).map(el => [el.name, el.value])) : null;
+  const focused = document.activeElement?.closest?.("#calForm") ? document.activeElement.name : "";
+  renderCalInner(list);
+  const f = document.getElementById("calForm");
+  if (keep && f) { for (const [k, v] of Object.entries(keep)) if (f.elements[k]) f.elements[k].value = v; if (focused && f.elements[focused]) f.elements[focused].focus(); }
+}
+function renderCalInner(list) {
   const fmt = t => new Date(t).toLocaleString("zh-TW", { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
   const items = allDrops();
   const def = new Date(Date.now() + 864e5); def.setHours(11, 0, 0, 0);
@@ -837,6 +880,7 @@ function renderCal(list) {
       const t = dropTime(d), prod = d.url && /\/products\/[A-Za-z0-9_-]+/.test(d.url);
       return `<div class="cal-item"><div><div class="when">${esc(fmt(t))}　${esc(d.name)}${d.src === "desktop" ? ` <span class="badge host">電腦</span>` : ""}</div>
         <div class="cd${t - Date.now() <= 0 ? " live" : ""}" data-cd="${t}">${countdown(t - Date.now())}</div>
+        ${(st => st ? `<div class="evst ${st.cls}">${esc(st.text)}</div>` : "")(calStatus(d))}
         ${d.raffle_end || d.raffle_url ? `<div class="rf">🎟 抽籤${!isNaN(endTime(d)) ? `截止 ${esc(fmt(endTime(d)))}　<span data-rf="${endTime(d)}">${raffleLeft(endTime(d) - Date.now())}</span>` : ""}</div>` : ""}</div>
         <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${d.raffle_url ? `<a href="${esc(d.raffle_url)}" target="_blank" rel="noopener">去抽籤</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
     }).join("") : `<p class="note">還沒有發售日。</p>`}</section>
@@ -921,7 +965,9 @@ document.getElementById("list").addEventListener("submit", e => {
   if (!name || isNaN(dropTime({ at }))) { toast("請填名稱和發售時間。", true); return; }
   drops = drops.filter(d => dropKey(d) !== dropKey({ name, at })).concat([{ name, at, ...(url ? { url } : {}),
     ...(raffle ? { raffle_url: raffle } : {}), ...(rend ? { raffle_end: rend } : {}) }]);
-  saveDrops(); render(); toast(`已加入日曆：${name}`);
+  e.target.reset(); saveDrops(); render(); toast(`已加入日曆：${name}`);
+  const ck = calProductKey({ url });
+  if (ck.includes("/")) fetchExternal(ck).then(render);
   try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch {}
 });
 document.getElementById("list").addEventListener("click", e => {

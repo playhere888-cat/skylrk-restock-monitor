@@ -1297,3 +1297,45 @@ class BudgetBreakerTests(unittest.TestCase):
         self.assertNotIn("gone-a", state["_unlisted"])
         self.assertIn("gone-a", state["_auto_handles"], "back under normal monitoring")
         self.assertIn("round_requests", state["_budget"])
+
+
+class EventStatusTests(unittest.TestCase):
+    def test_status_changes_and_late_window(self):
+        from datetime import datetime
+        ev = [{"name": "Kith Bomber", "at": "2026-12-20 11:00", "url": "https://kith.com/products/kith-bomber?variant=1"},
+              {"name": "no link", "at": "2026-12-20 11:00"}]
+        self.assertEqual(core.event_product(ev[0]), ("kith.com", "kith-bomber"))
+        self.assertIsNone(core.event_product(ev[1]))
+        self.assertEqual(core.event_product({"url": "https://www.nike.com/tw/t/x"}), None)
+        stock = {"v": None}
+
+        def fetch(d, h):
+            if stock["v"] is None:
+                raise urllib.error.HTTPError("u", 404, "nf", {}, None)
+            return {"variants": [{"available": a} for a in stock["v"]]}
+        book = {}
+        t = 1_797_000_000
+        ch = core.check_event_statuses(ev, book, datetime(2026, 12, 19, 9, 0), fetch, now_ts=t)
+        key = core.event_key(core.drop_events(ev)[0])
+        self.assertEqual((ch, book[key]["state"]), ([], "unlisted"))
+        stock["v"] = [False, False]
+        self.assertEqual(core.check_event_statuses(ev, book, datetime(2026, 12, 19, 9, 5), fetch, now_ts=t + 300), [], "idle interval")
+        ch = core.check_event_statuses(ev, book, datetime(2026, 12, 19, 9, 11), fetch, now_ts=t + 660)
+        self.assertEqual([(c[1], c[2]) for c in ch], [("unlisted", "soon")])
+        # 11:10, not on sale yet -> late: drop window stays active
+        now = datetime(2026, 12, 20, 11, 30)
+        core.check_event_statuses(ev, book, now, fetch, now_ts=t + 90000)
+        self.assertTrue(core.event_late(now, ev[0], book[key]))
+        self.assertTrue(core.drop_window(now, {"after": 10}, ev, book)[0])
+        self.assertFalse(core.drop_window(now, {"after": 10}, ev)[0], "without statuses the window has ended")
+        stock["v"] = [False, True]
+        ch = core.check_event_statuses(ev, book, datetime(2026, 12, 20, 11, 31), fetch, now_ts=t + 90060)
+        self.assertEqual([(c[1], c[2]) for c in ch], [("soon", "live")])
+        self.assertEqual(core.event_status_text(book[key]), "🟢 開賣中・有貨 1/2")
+        stock["v"] = [False, False]
+        ch = core.check_event_statuses(ev, book, datetime(2026, 12, 20, 11, 40), fetch, now_ts=t + 90600)
+        self.assertEqual([(c[1], c[2]) for c in ch], [("live", "soldout")])
+        def boom(d, h):
+            raise OSError("down")
+        core.check_event_statuses(ev, book, datetime(2026, 12, 20, 11, 41), boom, now_ts=t + 90700)
+        self.assertEqual(book[key]["state"], "soldout", "a network blip keeps the last state")
