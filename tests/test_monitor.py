@@ -1196,3 +1196,104 @@ class IntelRequestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.web_watch_request(cfg, "intel: feed https://tixcraft.com/rss")
         self.assertEqual(core.migrate_config(cfg)["intel"]["keywords"], ["supreme"], "survives reload")
+
+
+class BudgetBreakerTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = {n: getattr(core, n) for n in
+                      ("fetch_product_json", "fetch_catalog", "_send_payload", "send_status_discord")}
+        self.sent = []
+        core._send_payload = lambda hook, p: (self.sent.append(p) or True)
+        core.send_status_discord = lambda *a, **k: True
+
+    def tearDown(self):
+        for n, fn in self._orig.items():
+            setattr(core, n, fn)
+
+    def test_cooldown_consecutive_429_five_to_fifteen_minutes(self):
+        self.assertEqual(core._cooldown_seconds(1), 60)
+        self.assertEqual(core._cooldown_seconds(2), 300)
+        self.assertEqual(core._cooldown_seconds(3), 600)
+        self.assertEqual(core._cooldown_seconds(4), 900)
+        self.assertEqual(core._cooldown_seconds(9), 900)
+        self.assertEqual(core._cooldown_seconds(1, retry_after=420), 420, "Retry-After is a floor")
+        self.assertEqual(core._cooldown_seconds(1, retry_after=99999), 900, "capped at 15 min")
+
+    def test_retry_after_parsing_and_wait(self):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "45"
+        err = urllib.error.HTTPError("u", 429, "Too Many", hdrs, None)
+        self.assertEqual(core._retry_after_seconds(err), 45)
+        self.assertEqual(core._retry_wait(err, 3), 45)
+        hdrs.replace_header("Retry-After", "3600")
+        self.assertIsNone(core._retry_wait(err, 3), "long Retry-After hands over to cooldown")
+        self.assertIsNone(core._retry_after_seconds(urllib.error.HTTPError("u", 500, "x", None, None)))
+
+    def test_fetch_json_stops_retrying_on_long_retry_after(self):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "3600"
+        calls = []
+
+        def boom(req, timeout=20):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many", hdrs, None)
+        orig = core.urllib.request.urlopen
+        core.urllib.request.urlopen = boom
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                core._fetch_json("https://example.invalid/x.json", retries=3)
+        finally:
+            core.urllib.request.urlopen = orig
+        self.assertEqual(len(calls), 1, "no hammering during a long Retry-After")
+
+    def test_budget_gate_caps_per_minute(self):
+        saved = dict(core._BUDGET)
+        try:
+            core._BUDGET.update(count=core.REQUESTS_PER_MINUTE, window_start=1000.0, total=0)
+            slept = []
+            total = core._budget_gate(clock=lambda: 1061.0, sleep=slept.append)
+            self.assertEqual(total, 1, "window resets after 60s")
+            snap = core.request_budget_snapshot()
+            self.assertEqual(snap["concurrency"], 4)
+            self.assertEqual(snap["per_minute"], core.REQUESTS_PER_MINUTE)
+        finally:
+            core._BUDGET.update(saved)
+
+    def test_scan_lock_file_single_runner_and_stale_takeover(self):
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "state.json"
+            lock = core._acquire_scan_lock(state)
+            self.assertIsNotNone(lock)
+            self.assertIsNone(core._acquire_scan_lock(state), "second scan is turned away")
+            import os as _os
+            old = core.time.time() - 1000
+            _os.utime(lock, (old, old))
+            lock2 = core._acquire_scan_lock(state)
+            self.assertIsNotNone(lock2, "stale lock from a crashed scan is taken over")
+            lock2.unlink()
+
+    def test_unlisted_rotation_alerts_when_direct_link_purchasable(self):
+        cfg = {"store": "skylrk.com", "targets": [{"handle": "tee", "variants": []}]}
+        core.fetch_catalog = lambda store, **k: [{"handle": "tee", "title": "Tee", "variants": []}]
+        products = {
+            "tee": {"title": "Tee", "handle": "tee",
+                    "variants": [{"id": 1, "title": "M", "price": 1000, "available": False}]},
+            "gone-a": {"title": "Gone A", "handle": "gone-a",
+                       "variants": [{"id": 2, "title": "M", "price": 6000, "available": True}]},
+            "gone-b": {"title": "Gone B", "handle": "gone-b",
+                       "variants": [{"id": 3, "title": "M", "price": 6000, "available": False}]},
+        }
+        fetched = []
+        core.fetch_product_json = lambda store, h, **k: (fetched.append(h) or products[h])
+        state = {"_known_products": ["tee"], "_auto_handles": [],
+                 "_unlisted": ["gone-a", "gone-b", "gone-c"], "_status_sent": {"sent_at": "x"}}
+        products["gone-c"] = {"title": "Gone C", "handle": "gone-c", "variants": []}
+        state = core.check_once(cfg, state, HOOK, log=lambda *a: None)
+        self.assertEqual([h for h in fetched if h.startswith("gone")], ["gone-a", "gone-b"],
+                         "only 2 unlisted handles per round, inside the budget")
+        self.assertEqual([(p["kind"], p["handle"]) for p in self.sent], [("restock", "gone-a")])
+        self.assertNotIn("gone-a", state["_unlisted"])
+        self.assertIn("gone-a", state["_auto_handles"], "back under normal monitoring")
+        self.assertIn("round_requests", state["_budget"])

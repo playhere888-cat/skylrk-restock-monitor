@@ -19,6 +19,7 @@ import random
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -405,6 +406,93 @@ def keyword_match(product, keywords, exclude=()):
 
 # ---------- store ----------
 
+# ---------- global request budget + 429 circuit breaker ----------
+# All store requests in this process (catalog, collections, sitemap, product
+# pages, unlisted rotation, every store) share one budget: at most
+# REQUEST_CONCURRENCY in flight and REQUESTS_PER_MINUTE started per rolling
+# minute. Shopify rate-limits unsigned bots hard, so the budget protects the
+# source first; a 429 additionally trips the per-store cooldown in check_all
+# (see _cooldown_seconds) and Retry-After is honoured before any retry.
+REQUEST_CONCURRENCY = 4
+REQUESTS_PER_MINUTE = 120
+RETRY_AFTER_MAX_WAIT = 120   # longer than this: stop retrying, let cooldown handle it
+COOLDOWN_CAP = 900           # 15 minutes
+
+_BUDGET_LOCK = threading.Lock()
+_BUDGET_SEM = threading.BoundedSemaphore(REQUEST_CONCURRENCY)
+_BUDGET = {"count": 0, "window_start": 0.0, "total": 0, "last_429": 0.0}
+_SCAN_LOCK = threading.Lock()  # one scan round at a time in this process
+
+
+def _retry_after_seconds(err):
+    """Retry-After header of an HTTPError in seconds (int or HTTP-date), or None."""
+    headers = getattr(err, "headers", None) or getattr(err, "hdrs", None)
+    raw = headers.get("Retry-After") if headers is not None else None
+    if not raw:
+        return None
+    raw = str(raw).strip()
+    if raw.isdigit():
+        return int(raw)
+    try:
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(raw)
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0, int((dt - datetime.now(timezone.utc)).total_seconds()))
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _budget_gate(clock=time.time, sleep=time.sleep):
+    """Wait for a budget slot; returns total requests started in this process."""
+    while True:
+        with _BUDGET_LOCK:
+            now = clock()
+            if now - _BUDGET["window_start"] >= 60:
+                _BUDGET["window_start"] = now
+                _BUDGET["count"] = 0
+            if _BUDGET["count"] < REQUESTS_PER_MINUTE:
+                _BUDGET["count"] += 1
+                _BUDGET["total"] += 1
+                return _BUDGET["total"]
+            wait = 60 - (now - _BUDGET["window_start"])
+        sleep(max(0.05, min(wait, 5)))
+
+
+def request_budget_snapshot():
+    with _BUDGET_LOCK:
+        return {"concurrency": REQUEST_CONCURRENCY,
+                "per_minute": REQUESTS_PER_MINUTE,
+                "window_count": _BUDGET["count"],
+                "total": _BUDGET["total"],
+                "last_429": _BUDGET["last_429"] or None}
+
+
+def _note_429():
+    with _BUDGET_LOCK:
+        _BUDGET["last_429"] = time.time()
+
+
+def _budgeted_urlopen(req, timeout=20):
+    _budget_gate()
+    with _BUDGET_SEM:
+        return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _retry_wait(err, delay):
+    """Seconds to wait before retrying, or None to stop retrying now.
+    Honours Retry-After; a long one hands over to the store cooldown."""
+    ra = _retry_after_seconds(err) if isinstance(err, urllib.error.HTTPError) else None
+    if ra is not None:
+        if ra > RETRY_AFTER_MAX_WAIT:
+            return None
+        return max(delay, ra)
+    return delay
+
+
+
 def _fetch_json(url, retries=3):
     """GET JSON with retries on transient failures (429/5xx/timeout/conn)."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
@@ -412,16 +500,21 @@ def _fetch_json(url, retries=3):
     last_err = None
     for attempt in range(retries):
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with _budgeted_urlopen(req, timeout=20) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             last_err = e
+            if e.code == 429:
+                _note_429()
             if e.code != 429 and e.code < 500:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last_err = e
         if attempt < retries - 1:
-            time.sleep(delay + random.uniform(0, 2))
+            wait = _retry_wait(last_err, delay)
+            if wait is None:
+                break  # long Retry-After: cooldown in check_all takes over
+            time.sleep(wait + random.uniform(0, 2))
             delay *= 2
     raise last_err
 
@@ -460,16 +553,21 @@ def _fetch_text(url, retries=2):
     last = None
     for attempt in range(retries):
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with _budgeted_urlopen(req, timeout=20) as resp:
                 return resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             last = e
+            if e.code == 429:
+                _note_429()
             if e.code != 429 and e.code < 500:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last = e
         if attempt < retries - 1:
-            time.sleep(3 + random.uniform(0, 2))
+            wait = _retry_wait(last, 3)
+            if wait is None:
+                break
+            time.sleep(wait + random.uniform(0, 2))
     raise last
 
 
@@ -1258,7 +1356,7 @@ def _is_rate_limit(err):
     return isinstance(err, urllib.error.HTTPError) and err.code == 429
 
 
-def _update_health(state, attempts, failures, rate_limited, last_error, now):
+def _update_health(state, attempts, failures, rate_limited, last_error, now, retry_after=None):
     """Track consecutive failed rounds and 429s in state["_health"] for the UIs."""
     h = state.get("_health") if isinstance(state.get("_health"), dict) else {}
     # A round "fails" when at least half of its requests failed (network down / blocked).
@@ -1270,6 +1368,10 @@ def _update_health(state, attempts, failures, rate_limited, last_error, now):
     h["attempts"] = attempts
     if rate_limited:
         h["last_429"] = now
+        if retry_after:
+            h["retry_after"] = int(retry_after)
+    else:
+        h.pop("retry_after", None)
     if last_error:
         h["last_error"] = last_error[:300]
     if not round_failed:
@@ -1292,6 +1394,8 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     summary_lines, new_lines = [], []
     attempts = failures = 0
     rate_limited = False
+    retry_after = None
+    budget_start = request_budget_snapshot()["total"]
     last_error = ""
 
     def _event(kind, **data):
@@ -1314,6 +1418,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     except Exception as e:  # noqa: BLE001
         failures += 1
         rate_limited = rate_limited or _is_rate_limit(e)
+        retry_after = retry_after or _retry_after_seconds(e)
         last_error = f"catalog: {e}"
         log(f"  ! catalog fetch failed{' (429 限流)' if _is_rate_limit(e) else ''}: {e}")
         catalog = []
@@ -1350,7 +1455,17 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
             # being remembered forever. Config targets are untouched.
             current = set(handles)
             state["_known_products"] = sorted(current)
+            departed = [h for h in auto if h not in current]
             state["_auto_handles"] = [h for h in auto if h in current]
+            # Left the catalog != gone: Shopify "unlisted" products vanish
+            # from catalog/sitemap yet stay purchasable by direct handle.
+            # Keep departed auto handles in a slow rotation (1-2 per round,
+            # inside the request budget) instead of forgetting them.
+            unlisted = [h for h in state.get("_unlisted", []) if h not in current]
+            for h in departed:
+                if h not in unlisted:
+                    unlisted.append(h)
+            state["_unlisted"] = unlisted
         catalog_snapshot(catalog, state, now, soon_handles=upcoming_collection_handles(store, state))
 
     # --- upcoming （即將上新） precursor scan ---
@@ -1453,10 +1568,14 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                         state[meta_key].pop(handle, None)
                 if handle in state.get("_auto_handles", []):
                     state["_auto_handles"].remove(handle)
+                    unlisted = state.setdefault("_unlisted", [])
+                    if handle not in unlisted:
+                        unlisted.append(handle)
                 log(f"  ! {handle}: 商品已下架（404），已清除舊狀態")
             else:
                 failures += 1
                 rate_limited = rate_limited or _is_rate_limit(err)
+                retry_after = retry_after or _retry_after_seconds(err)
                 last_error = f"{handle}: {err}"
                 log(f"  ! fetch failed{' (429 限流)' if _is_rate_limit(err) else ''}: {err}")
             continue
@@ -1524,14 +1643,49 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                     f"{product.get('title')} / {variant_label(target, pick)}")
             else:
                 log(f"    -> 補貨的尺寸不在優先清單（{', '.join(prio)}），不自動開結帳頁")
+    valid_handles = {t["handle"] for t in effective_targets}
+    # Unlisted rotation: 1-2 departed handles per round by direct .js link
+    # (inside the same request budget). Purchasable again -> restock alert
+    # through the normal queue and back into auto monitoring.
+    unlisted = [h for h in state.get("_unlisted", []) if h not in valid_handles]
+    if unlisted and not rate_limited:
+        idx = int(state.get("_unlisted_idx", 0)) % len(unlisted)
+        picks = [unlisted[(idx + i) % len(unlisted)] for i in range(min(2, len(unlisted)))]
+        state["_unlisted_idx"] = idx + len(picks)
+        for h in picks:
+            attempts += 1
+            try:
+                product = fetch_product_json(store, h, retries=1, currency=currency)
+            except Exception as e:  # noqa: BLE001 - still gone / blocked: keep rotating
+                if _is_rate_limit(e):
+                    rate_limited = True
+                    retry_after = retry_after or _retry_after_seconds(e)
+                    failures += 1
+                    last_error = f"unlisted {h}: {e}"
+                continue
+            avail = [v for v in product.get("variants", []) if v.get("available")]
+            if avail:
+                v = avail[0]
+                log(f"    -> 下架商品直連可買（unlisted）! {product.get('title')} / {v.get('title')}")
+                log(f"RESTOCK_EVENT {store} {h} {v.get('id')} 1 {product.get('title')} / {v.get('title')}")
+                _queue_alert(state, _restock_payload(store, product, v, currency), webhook_url, telegram)
+                _event("restock", handle=h, variant_id=v.get("id"), title=product.get("title"),
+                       label=v.get("title"), price=v.get("price"), currency=currency, unlisted=True)
+                unlisted.remove(h)
+                auto = state.setdefault("_auto_handles", [])
+                if h not in auto:
+                    auto.append(h)
+        state["_unlisted"] = unlisted
     # Send alerts queued during this round (failures stay queued for retry).
     _flush_pending(state, webhook_url, log, telegram)
-    _update_health(state, attempts, failures, rate_limited, last_error, now)
+    _update_health(state, attempts, failures, rate_limited, last_error, now, retry_after=retry_after)
+    snap = request_budget_snapshot()
+    state["_budget"] = {**snap, "round_requests": snap["total"] - budget_start,
+                        "unlisted_pending": len(state.get("_unlisted", []))}
     if rate_limited:
         log("RATE_LIMITED 商店回應 429（限流），下一輪會自動放慢檢查")
     # Prune state keys for handles no longer monitored (legacy key formats
     # like "skylrk.com:..." included) so stale entries cannot confuse checks.
-    valid_handles = {t["handle"] for t in effective_targets}
     for key in list(state.keys()):
         if ":" in key and not key.startswith("_") and key.split(":", 1)[0] not in valid_handles:
             del state[key]
@@ -2365,11 +2519,30 @@ def check_intel(config, state, webhook_url, log=print, telegram=None, fetch=None
     return state
 
 
-def _cooldown_seconds(streak):
-    return min(600, 60 * (2 ** max(0, streak - 1)))
+def _cooldown_seconds(streak, retry_after=None):
+    """429 circuit breaker: 1st hit 60s, consecutive hits 5/10/15 minutes.
+    A Retry-After from the store is a floor (capped at 15 minutes)."""
+    base = (60, 300, 600, 900)[min(max(int(streak), 1), 4) - 1]
+    if retry_after:
+        base = max(base, min(int(retry_after), COOLDOWN_CAP))
+    return min(base, COOLDOWN_CAP)
 
 
 def check_all(config, state, webhook_url, log=print, telegram=None, event_log=None, honor_intervals=True):
+    """One scan round at a time per process: overlapping callers (desktop
+    timer + manual refresh, Actions + local run) share the request budget
+    instead of doubling it. A concurrent call returns state unchanged."""
+    if not _SCAN_LOCK.acquire(blocking=False):
+        log("上一輪掃描還在跑，本輪略過（全域請求預算保護）")
+        return state
+    try:
+        return _check_all(config, state, webhook_url, log=log, telegram=telegram,
+                          event_log=event_log, honor_intervals=honor_intervals)
+    finally:
+        _SCAN_LOCK.release()
+
+
+def _check_all(config, state, webhook_url, log=print, telegram=None, event_log=None, honor_intervals=True):
     """One round over every store. Each store keeps its own state bucket
     (variants, catalog baseline, pending alerts, 429 health), so stores
     never collide on handles and one store being rate limited only pauses
@@ -2399,7 +2572,7 @@ def check_all(config, state, webhook_url, log=print, telegram=None, event_log=No
             continue
         h = bucket.get("_health") or {}
         if h.get("rate_limited"):
-            h["cooldown_until"] = now_ts + _cooldown_seconds(int(h.get("rate_limit_streak", 1)))
+            h["cooldown_until"] = now_ts + _cooldown_seconds(int(h.get("rate_limit_streak", 1)), h.get("retry_after"))
         else:
             h.pop("cooldown_until", None)
     if config.get("pages"):
@@ -2435,14 +2608,46 @@ def aggregate_health(state):
             "fail_streak": max([int(h.get("fail_streak", 0)) for _, h in hs] or [0])}
 
 
+def _acquire_scan_lock(state_path, stale_after=900):
+    """Cross-process single-scan lock beside the state file. Returns the
+    lock path, or None when another scan is already running (a lock older
+    than stale_after seconds is treated as crashed and taken over)."""
+    lock = Path(str(state_path) + ".lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            if time.time() - lock.stat().st_mtime <= stale_after:
+                return None
+            lock.unlink()
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except OSError:
+            return None
+    except OSError:
+        return lock  # cannot lock (read-only fs): proceed rather than stall
+    with os.fdopen(fd, "w") as f:
+        f.write(str(os.getpid()))
+    return lock
+
+
 def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print, event_log=DEFAULT_EVENT_LOG):
     migrate_legacy_file(Path(state_path).name)
     config = load_config(config_path)
     state = load_json(state_path, {})
-    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
-    state = check_all(config, state, webhook_url, log=log, telegram=telegram_from_env(), event_log=event_log)
-    save_json(state_path, state)
-    return state
+    lock = _acquire_scan_lock(state_path)
+    if lock is None:
+        log("另一條掃描正在跑（lock 檔存在），本輪略過，避免重複請求商店")
+        return state
+    try:
+        webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+        state = check_all(config, state, webhook_url, log=log, telegram=telegram_from_env(), event_log=event_log)
+        save_json(state_path, state)
+        return state
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 WEB_REQUEST_RE = re.compile(r"^\s*(watch|unwatch)\s*[:：]\s*(\S+)\s*$", re.I)
