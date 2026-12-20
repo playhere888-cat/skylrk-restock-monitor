@@ -42,5 +42,11 @@ jobs:
             git config user.email "restock-monitor@users.noreply.github.com"
             git commit -m "Update stock state"
             # The desktop app may have pushed relay.json meanwhile: rebase (no overlap) and retry.
-            for i in 1 2 3; do git push && break; git pull --rebase origin main; done
+            # 3 次都推不上去就讓這步變紅：否則 state.json 沒存到，下一輪會重發同一則通知卻看不出原因
+            for i in 1 2 3; do
+              if git push; then exit 0; fi
+              git pull --rebase origin main || { git rebase --abort 2>/dev/null; sleep 3; }
+            done
+            echo "::error::state.json 推送失敗（已重試 3 次），下一輪可能重複通知"
+            exit 1
           fi
