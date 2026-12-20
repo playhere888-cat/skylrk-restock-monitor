@@ -830,7 +830,9 @@ function renderCal(list) {
         <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${d.raffle_url ? `<a href="${esc(d.raffle_url)}" target="_blank" rel="noopener">去抽籤</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
     }).join("") : `<p class="note">還沒有發售日。</p>`}</section>
     <section class="card" id="tgGuide"><h2>📱 手機推播（網頁關著也收得到）</h2>
-      <p class="note" style="text-align:left;padding:0">網頁本身只能在開著時提醒。要網頁關著也收得到，用免費的 Telegram：補貨、上新、降價、網頁監測，以及這個日曆的開賣和抽籤截止提醒，都會推到手機。</p>
+      <p class="note" style="text-align:left;padding:0">網頁本身只能在開著時提醒。要網頁關著也收得到，用 <b>Discord</b> 或 <b>Telegram</b>（擇一即可）：補貨、上新、降價、網頁監測，以及這個日曆的開賣和抽籤截止提醒，都會推到手機。</p>
+      <p class="note" style="text-align:left;padding:6px 0 0"><b>已經設定 Discord 的人不用再設 Telegram</b>：手機裝 Discord App，在接收通知的頻道按頻道名稱 → 通知設定 → 選「所有訊息」，並允許 Discord 傳送通知。</p>
+      <p class="note" style="text-align:left;padding:6px 0 0">沒有 Discord、想用 Telegram 的話：</p>
       <ol class="tg-steps">
         <li>手機裝 Telegram，搜尋 <code>@BotFather</code>，傳 <code>/newbot</code>，照指示取名，會拿到一串 <b>Bot Token</b>（像 <code>123456:ABC…</code>）。</li>
         <li>點 BotFather 給你的 Bot 連結，對它傳一則 <code>/start</code>。</li>
