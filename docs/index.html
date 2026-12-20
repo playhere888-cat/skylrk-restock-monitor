@@ -158,6 +158,7 @@
 <header>
   <h1>M&amp;N BOT</h1>
   <div class="sub"><span class="dot" id="dot">●</span> RESTOCK MONITOR　資料時間 <span id="updated">載入中…</span><span class="age" id="age"></span></div>
+  <div class="sub" id="heartbeat"></div>
 </header>
 <div class="toolbar">
   <input type="search" id="q" placeholder="搜尋，或貼上商品網址" aria-label="搜尋商品或貼上商品網址">
@@ -564,6 +565,19 @@ async function load() {
     } else {
       dot.classList.remove("stale");
       age.textContent = "";
+    }
+    // Heartbeat: prove the monitor is alive (last successful scan + notify delay).
+    const hb = state._heartbeat || {};
+    const hbEl = document.getElementById("heartbeat");
+    if (hbEl && hb.last_ok_at) {
+      const okAge = Math.max(0, Math.floor((Date.now() - new Date(hb.last_ok_at).getTime()) / 60000));
+      const stalled = okAge > 10;
+      const delay = typeof hb.last_notify_delay_secs === "number" ? `　上次通知延遲 ${hb.last_notify_delay_secs} 秒` : "";
+      const rounds = Array.isArray(hb.rounds) ? hb.rounds.slice(-5).map(r => r.ok ? "●" : "○").join("") : "";
+      hbEl.textContent = `${stalled ? "⚠️ 監測停擺" : "💓 心跳正常"}　上次成功掃描 ${okAge} 分鐘前${rounds ? "　近5輪 " + rounds : ""}${delay}`;
+      hbEl.style.color = stalled ? "#b42318" : "";
+    } else if (hbEl) {
+      hbEl.textContent = "";
     }
     render();
     refreshExternal().then(changed => { if (changed) load(); });

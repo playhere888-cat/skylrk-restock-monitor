@@ -1240,6 +1240,8 @@ def _queue_alert(state, payload, webhook_url, telegram):
     chans = _channels(webhook_url, telegram)
     if chans:
         payload["channels"] = chans
+        # Detection time, so _flush_pending can measure detect->notify delay.
+        payload.setdefault("queued_at", time.time())
         state.setdefault("_pending", []).append(payload)
 
 
@@ -1282,6 +1284,11 @@ def _flush_pending(state, webhook_url, log, telegram=None):
             name = "Discord" if chan == "discord" else "Telegram"
             if ok:
                 log(f"    -> {name}: sent ({p['kind']} {p.get('handle')})")
+                hb = state.get("_heartbeat") if isinstance(state.get("_heartbeat"), dict) else {}
+                hb["last_notify_at"] = datetime.now(timezone.utc).isoformat()
+                hb["last_notify_delay_secs"] = round(max(0.0, time.time() - queued_at), 1)
+                hb["last_notify_kind"] = p["kind"]
+                state["_heartbeat"] = hb
             else:
                 failed.append(chan)
                 log(f"    -> {name}: failed ({p['kind']} {p.get('handle')})")
@@ -1386,6 +1393,79 @@ def backoff_factor(state):
     return min(8, 2 ** streak) if streak else 1
 
 
+STALL_AFTER_SECS = 600  # 10 minutes without a successful scan = 監測停擺
+
+
+def _parse_iso_ts(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def _heartbeat_round(state, started_ts, attempts, failures, rate_limited, events_queued):
+    """Record this round in state["_heartbeat"] (last 20 rounds kept).
+
+    Observability only: last successful scan, round duration/result and
+    detect->notify delay (filled by _flush_pending) so the dashboard and
+    the stall alert can prove the monitor is alive instead of assuming."""
+    now_ts = time.time()
+    ok = not (failures > 0 and failures * 2 >= attempts)
+    hb = state.get("_heartbeat") if isinstance(state.get("_heartbeat"), dict) else {}
+    hb["last_round_at"] = datetime.fromtimestamp(now_ts, timezone.utc).isoformat()
+    hb["last_round_secs"] = round(now_ts - started_ts, 1)
+    hb["last_round_ok"] = ok
+    if ok:
+        hb["last_ok_at"] = hb["last_round_at"]
+    if events_queued:
+        hb["last_event_at"] = hb["last_round_at"]
+    rounds = hb.get("rounds") if isinstance(hb.get("rounds"), list) else []
+    rounds.append({"t": hb["last_round_at"], "ok": ok, "attempts": attempts,
+                   "failures": failures, "rate_limited": bool(rate_limited),
+                   "secs": hb["last_round_secs"], "events": events_queued})
+    hb["rounds"] = rounds[-20:]
+    state["_heartbeat"] = hb
+    return hb
+
+
+def _stall_gap_secs(state, now_ts=None):
+    """Seconds since the last successful scan, or None if never recorded."""
+    hb = state.get("_heartbeat") if isinstance(state.get("_heartbeat"), dict) else {}
+    last_ok = _parse_iso_ts(hb.get("last_ok_at")) or _parse_iso_ts((state.get("_health") or {}).get("last_ok"))
+    if last_ok is None:
+        return None
+    return (now_ts or time.time()) - last_ok
+
+
+def _maybe_stall_alert(state, store, webhook_url, telegram, log):
+    """One 監測停擺 alert per gap: when a round finally runs after >10 min
+    without a successful scan (Actions stall, block, crash), say so once
+    with the gap length instead of silently resuming. Deduped by the
+    last_ok timestamp the alert was sent for."""
+    gap = _stall_gap_secs(state)
+    if gap is None or gap <= STALL_AFTER_SECS:
+        return False
+    hb = state.get("_heartbeat") if isinstance(state.get("_heartbeat"), dict) else {}
+    marker = hb.get("last_ok_at") or (state.get("_health") or {}).get("last_ok")
+    if hb.get("stall_alerted_for") == marker:
+        return False
+    mins = int(gap // 60)
+    lines = [f"⚠️ 監測停擺：{store} 已 {mins} 分鐘沒有成功掃描（上一輪成功 {marker}）。",
+             "本輪已恢復檢查；停擺期間若有補貨可能漏掉，請留意商品頁。"]
+    sent = False
+    if webhook_url and send_status_discord(webhook_url, store, lines, title="監測停擺"):
+        sent = True
+    tg = _normalize_telegram(telegram)
+    if tg and send_status_telegram(tg, store, lines, title="監測停擺"):
+        sent = True
+    log(f"STALL_EVENT {store} gap_secs={int(gap)} alerted={sent}")
+    if sent:
+        hb["stall_alerted_for"] = marker
+        hb["last_stall_gap_secs"] = int(gap)
+        state["_heartbeat"] = hb
+    return sent
+
+
 def check_once(config, state, webhook_url, log=print, telegram=None, event_log=None):
     store = config["store"]
     currency = config.get("currency", "")
@@ -1397,8 +1477,13 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     retry_after = None
     budget_start = request_budget_snapshot()["total"]
     last_error = ""
+    round_started = time.time()
+    _maybe_stall_alert(state, store, webhook_url, telegram, log)
+
+    round_events = [0]
 
     def _event(kind, **data):
+        round_events[0] += 1
         append_event_log(event_log, {"time": now, "kind": kind, "store": store, **data})
 
     # Retry alerts that failed to send in earlier rounds.
@@ -1679,6 +1764,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
     # Send alerts queued during this round (failures stay queued for retry).
     _flush_pending(state, webhook_url, log, telegram)
     _update_health(state, attempts, failures, rate_limited, last_error, now, retry_after=retry_after)
+    _heartbeat_round(state, round_started, attempts, failures, rate_limited, round_events[0])
     snap = request_budget_snapshot()
     state["_budget"] = {**snap, "round_requests": snap["total"] - budget_start,
                         "unlisted_pending": len(state.get("_unlisted", []))}
@@ -2681,7 +2767,26 @@ def _check_all(config, state, webhook_url, log=print, telegram=None, event_log=N
     for sid in [k for k in buckets if k not in ids]:
         del buckets[sid]
     state["_health"] = aggregate_health(state)
+    state["_heartbeat"] = aggregate_heartbeat(state)
     return state
+
+
+def aggregate_heartbeat(state):
+    """Latest successful scan across stores + stall flag for the dashboard."""
+    oks = []
+    for b in (state.get("_stores") or {}).values():
+        if not isinstance(b, dict):
+            continue
+        hb = b.get("_heartbeat") if isinstance(b.get("_heartbeat"), dict) else {}
+        ts = _parse_iso_ts(hb.get("last_ok_at")) or _parse_iso_ts((b.get("_health") or {}).get("last_ok"))
+        if ts:
+            oks.append(ts)
+    if not oks:
+        return {"last_ok_at": None, "stalled": False}
+    latest = max(oks)
+    return {"last_ok_at": datetime.fromtimestamp(latest, timezone.utc).isoformat(),
+            "age_secs": int(time.time() - latest),
+            "stalled": time.time() - latest > STALL_AFTER_SECS}
 
 
 def aggregate_health(state):

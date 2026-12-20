@@ -1339,3 +1339,69 @@ class EventStatusTests(unittest.TestCase):
             raise OSError("down")
         core.check_event_statuses(ev, book, datetime(2026, 12, 20, 11, 41), boom, now_ts=t + 90700)
         self.assertEqual(book[key]["state"], "soldout", "a network blip keeps the last state")
+
+
+class HeartbeatTests(unittest.TestCase):
+    def test_round_recorded_and_capped(self):
+        import time as _time
+        state = {}
+        for i in range(25):
+            core._heartbeat_round(state, _time.time() - 1, 20, 0, False, 1)
+        hb = state["_heartbeat"]
+        self.assertTrue(hb["last_round_ok"])
+        self.assertTrue(hb["last_ok_at"])
+        self.assertEqual(len(hb["rounds"]), 20)
+        self.assertEqual(hb["rounds"][-1]["events"], 1)
+
+    def test_failed_round_keeps_last_ok(self):
+        import time as _time
+        state = {}
+        core._heartbeat_round(state, _time.time(), 20, 0, False, 0)
+        ok_at = state["_heartbeat"]["last_ok_at"]
+        core._heartbeat_round(state, _time.time(), 20, 15, True, 0)
+        self.assertFalse(state["_heartbeat"]["last_round_ok"])
+        self.assertEqual(state["_heartbeat"]["last_ok_at"], ok_at)
+
+    def test_stall_alert_once_per_gap(self):
+        from datetime import datetime, timedelta, timezone
+        old = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+        state = {"_heartbeat": {"last_ok_at": old}}
+        sent = []
+        orig = core.send_status_discord
+        core.send_status_discord = lambda url, store, lines, title="": sent.append((title, lines)) or True
+        try:
+            self.assertTrue(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None, lambda *a: None))
+            self.assertFalse(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None, lambda *a: None),
+                             "same gap must not alert twice")
+        finally:
+            core.send_status_discord = orig
+        self.assertEqual(sent[0][0], "監測停擺")
+        self.assertIn("25 分鐘", sent[0][1][0])
+
+    def test_no_stall_alert_when_fresh_or_unknown(self):
+        from datetime import datetime, timezone
+        fresh = {"_heartbeat": {"last_ok_at": datetime.now(timezone.utc).isoformat()}}
+        self.assertFalse(core._maybe_stall_alert(fresh, "s", "https://hook", None, lambda *a: None))
+        self.assertFalse(core._maybe_stall_alert({}, "s", "https://hook", None, lambda *a: None))
+
+    def test_notify_delay_recorded(self):
+        import time as _time
+        state = {}
+        core._queue_alert(state, {"kind": "restock", "handle": "x"}, "https://hook", None)
+        state["_pending"][0]["queued_at"] = _time.time() - 42
+        orig = core._send_payload
+        core._send_payload = lambda url, p: True
+        try:
+            core._flush_pending(state, "https://hook", lambda *a: None)
+        finally:
+            core._send_payload = orig
+        hb = state["_heartbeat"]
+        self.assertGreaterEqual(hb["last_notify_delay_secs"], 41)
+        self.assertEqual(hb["last_notify_kind"], "restock")
+
+    def test_aggregate_heartbeat_stalled_flag(self):
+        from datetime import datetime, timedelta, timezone
+        old = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+        agg = core.aggregate_heartbeat({"_stores": {"a": {"_heartbeat": {"last_ok_at": old}}}})
+        self.assertTrue(agg["stalled"])
+        self.assertGreaterEqual(agg["age_secs"], 1790)
