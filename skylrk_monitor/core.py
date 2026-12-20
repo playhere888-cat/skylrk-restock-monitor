@@ -2221,21 +2221,31 @@ def _zone_offset(zone, day):
             "CET": 2 if eu_dst else 1, "JST": 9, "KST": 9, "HKT": 8}.get(zone)
 
 
+def _find_date(low):
+    """Earliest (month, day) written in `low` (lower-case text), or None."""
+    pats = ((rf"\b({_MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", "md"),
+            (rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_RE})\b", "dm"),
+            (r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日號]", "nn"),
+            (r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])", "nn"))
+    best = None
+    for pat, kind in pats:
+        m = re.search(pat, low)
+        if m and (best is None or m.start() < best[0]):
+            a, b = m.groups()
+            md = (_MONTHS[a], int(b)) if kind == "md" else (_MONTHS[b], int(a)) if kind == "dm" else (int(a), int(b))
+            best = (m.start(), md)
+    return best[1] if best else None
+
+
 def guess_release(text, now):
     """Release date (and time, if given) mentioned in a headline/summary, as a
     local naive datetime -> (datetime, has_time), or None. `now` is local naive."""
     t = " " + re.sub(r"\s+", " ", text or "") + " "
     low = t.lower()
-    m = (re.search(rf"\b({_MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", low)
-         or re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_RE})\b", low))
-    month = day = None
-    if m:
-        a, b = m.groups()
-        month, day = (_MONTHS[a], int(b)) if a in _MONTHS else (_MONTHS[b], int(a))
-    else:
-        m = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日號]", t) or re.search(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])", t)
-        if m:
-            month, day = int(m.group(1)), int(m.group(2))
+    # Prefer the date right after "Release Date:", "drops", "發售" ... when there is one.
+    cue = re.search(r"(release date|releas(?:es|ing)|drops?|arrives?|launch(?:es|ing)?|available|發售|開賣|上市)", low)
+    found = _find_date(low[cue.end():cue.end() + 80]) if cue else None
+    month, day = found or _find_date(low) or (None, None)
     if not month or not (1 <= month <= 12 and 1 <= day <= 31):
         return None
     year = now.year
