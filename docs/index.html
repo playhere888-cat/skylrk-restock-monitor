@@ -49,6 +49,11 @@
   .cal-item .acts { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
   .cal-item .acts button, .cal-item .acts a { font-size:13px; padding:6px 10px; border-radius:999px; border:1px solid #c9d4e4; background:#fff; color:#14202e; text-decoration:none; cursor:pointer; }
   .pg-st { font-weight:700; }
+  .kw { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  .kw .chip { font-size:13px; padding:6px 10px; text-decoration:none; color:#14202e; border:1px solid #c9d4e4; }
+  .kwform { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+  .kwform input[name=kw] { flex:1; min-width:140px; font-size:15px; padding:8px 10px; border:1px solid #c9d4e4; border-radius:10px; }
+  .kwform .tog { font-size:13px; color:#33475e; }
   main { padding:4px 12px 28px; max-width:760px; margin:0 auto; }
   .card { background:rgba(255,255,255,.94); border-radius:22px; padding:14px 16px; margin:12px 0; box-shadow:0 6px 18px rgba(70,100,160,.18); }
   .card h2 { margin:0 0 4px; font-size:16px; }
@@ -287,6 +292,10 @@ const hostKey = h => String(h || "").toLowerCase().replace(/^www\./, "");
 const ghStore = host => ghStores.get(hostKey(host));
 const GHREQ_KEY = "mnbot.ghreq.v1";   // host -> time the watch request was sent
 let ghReq = (() => { try { return JSON.parse(localStorage.getItem(GHREQ_KEY) || "{}") || {}; } catch { return {}; } })();
+function intelUrl(action, arg) {
+  const body = "更新 GitHub 情報站設定。直接按「Create」送出，約 1～2 分鐘後機器人會回覆並關閉這則。";
+  return `https://github.com/${REPO}/issues/new?title=${encodeURIComponent(`intel: ${action} ${arg}`)}&body=${encodeURIComponent(body)}`;
+}
 function watchUrl(host, un) {
   const t = `${un ? "unwatch" : "watch"}: ${hostKey(host)}`;
   const body = un ? "停止 GitHub 監測這家店。直接按「Create」送出即可。"
@@ -307,7 +316,7 @@ const catToItems = arr => (arr || []).map(p => ({ handle: p.h, title: p.t, img: 
 let catalogHandles = new Set();
 let catalogItems = [];
 let browse = null;   // { host, label, items, error } while browsing a pasted shop / collection link
-let showCal = false, relayDrops = [], relayPages = [];
+let showCal = false, relayDrops = [], relayPages = [], intel = { items: [], keywords: [], feeds: {} }, intelAll = false;
 let showSoon = false, query = "", lastData = null, lastSoon = [], loading = false, staleWarn = false;
 
 // ----- 快選：貼商品網址加入（只存在這個瀏覽器）-----
@@ -445,6 +454,8 @@ async function load() {
     relayPages = Array.isArray(relay?.pages) ? relay.pages : [];
     ghBlocked = {};
     for (const [d, x] of Object.entries(state._web_blocked || {})) ghBlocked[hostKey(d)] = { error: "", ...x };
+    intel = { items: Array.isArray(state._intel?.items) ? state._intel.items : [], keywords: state._intel?.keywords || [],
+              feeds: state._intel?.feeds || {}, sources: (config.intel?.feeds || []) };
     // Restock Radar v2 = multi-store files; this page shows the SKYLRK store
     // (or the first store). v1 single-store files still work unchanged.
     if (Array.isArray(config.stores)) {
@@ -829,6 +840,7 @@ function renderCal(list) {
         ${d.raffle_end || d.raffle_url ? `<div class="rf">🎟 抽籤${!isNaN(endTime(d)) ? `截止 ${esc(fmt(endTime(d)))}　<span data-rf="${endTime(d)}">${raffleLeft(endTime(d) - Date.now())}</span>` : ""}</div>` : ""}</div>
         <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${d.raffle_url ? `<a href="${esc(d.raffle_url)}" target="_blank" rel="noopener">去抽籤</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
     }).join("") : `<p class="note">還沒有發售日。</p>`}</section>
+    ${intelHtml(fmt)}
     <section class="card" id="tgGuide"><h2>📱 手機推播（網頁關著也收得到）</h2>
       <p class="note" style="text-align:left;padding:0">網頁本身只能在開著時提醒。要網頁關著也收得到，用 <b>Discord</b> 或 <b>Telegram</b>（擇一即可）：補貨、上新、降價、網頁監測，以及這個日曆的開賣和抽籤截止提醒，都會推到手機。</p>
       <p class="note" style="text-align:left;padding:6px 0 0"><b>已經設定 Discord 的人不用再設 Telegram</b>：手機裝 Discord App，在接收通知的頻道按頻道名稱 → 通知設定 → 選「所有訊息」，並允許 Discord 傳送通知。</p>
@@ -846,6 +858,41 @@ function renderCal(list) {
         <div class="meta"><span class="pg-st">${pg.error ? "⚠️ 讀取失敗" : PAGE_ST[pg.status] || "⏳ 等待檢查"}</span>　${esc(pg.error || pg.reason || "")}${pg.checked ? `　·　${esc(fmt(pg.checked))} 檢查` : ""}</div></div></div>`).join("")}
       <p class="note" style="text-align:left;padding:8px 0 0">在桌面程式「設定 → 日曆・網頁」新增；有貨時電腦和 Discord／Telegram 會通知。</p></section>` : ""}`;
 }
+// 情報站: release news that GitHub reads from the sites' RSS feeds (state._intel).
+// "2026-12-27T16:00Z" (UTC, the time was given with a zone) or "2026-12-31" (date only).
+const releaseLocal = r => { if (!r.includes("T")) return `${r}T10:00`; const d = new Date(r);
+  return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+const releaseText = (r, fmt) => r.includes("T") ? fmt(r) : `${r.slice(5).replace("-", "/")}（時間未寫）`;
+function intelHtml(fmt) {
+  const shown = intel.items.filter(i => intelAll || i.match).slice(0, 40);
+  const fd = Object.entries(intel.feeds || {});
+  const bad = fd.filter(([, f]) => f.error);
+  const name = u => (intel.sources.find(f => f.url === u) || {}).name || u;
+  return `<section class="card" id="intelCard"><h2>📰 情報站（${shown.length}）</h2>
+    <p class="note" style="text-align:left;padding:0">GitHub 每 30 分鐘讀 ${fd.length || intel.sources.length} 個情報站的 RSS，有新文章符合關鍵字就通知 Discord／Telegram。看到發售日期就按「加入日曆」。</p>
+    <div class="kw">${intel.keywords.map(k => `<a class="chip" href="${esc(intelUrl("remove", k))}" target="_blank" rel="noopener" title="移除這個關鍵字">${esc(k)} ✕</a>`).join("") || "<span class=\"note\">（沒有關鍵字：全部文章都通知）</span>"}</div>
+    <form class="kwform" id="kwForm"><input name="kw" placeholder="新增關鍵字，例：nike sb" maxlength="40" aria-label="新增情報關鍵字"><button class="chip" type="submit">新增</button>
+      <label class="tog"><input type="checkbox" id="intelAll"${intelAll ? " checked" : ""}> 顯示全部文章</label></form>
+    ${bad.length ? `<div class="err">讀不到：${bad.map(([u, f]) => `${esc(name(u))}（${esc(f.error)}）`).join("、")}</div>` : ""}
+    ${shown.length ? shown.map(i => `<div class="cal-item"><div>
+        <div class="meta">${esc(i.source || "")}${i.published ? `　·　${esc(fmt(i.published))}` : ""}</div>
+        <div><a href="${esc(i.link)}" target="_blank" rel="noopener">${esc(i.title)}</a></div>
+        ${i.release ? `<div class="cd">📅 可能的發售時間：${esc(releaseText(i.release, fmt))}</div>` : ""}</div>
+        <div class="acts"><button data-intelcal="${esc(i.link)}">加入日曆</button></div></div>`).join("")
+      : `<p class="note">${intel.items.length ? "目前沒有符合關鍵字的文章，可勾「顯示全部文章」。" : "還沒有資料：GitHub 下一輪監測（約 1～2 小時）後會出現。"}</p>`}
+  </section>`;
+}
+document.getElementById("list").addEventListener("change", e => {
+  if (e.target.id === "intelAll") { intelAll = e.target.checked; render(); }
+});
+document.getElementById("list").addEventListener("submit", e => {
+  if (e.target.id !== "kwForm") return;
+  e.preventDefault();
+  const kw = String(new FormData(e.target).get("kw") || "").trim();
+  if (!kw) return;
+  window.open(intelUrl("add", kw), "_blank", "noopener");
+  toast(`已開啟 GitHub 請求：新增關鍵字「${kw}」。按「Create」送出後約 1～2 分鐘生效。`);
+});
 function icsFor(d) {
   const t = new Date(dropTime(d));
   const z = x => x.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
@@ -889,6 +936,17 @@ document.getElementById("list").addEventListener("click", e => {
     toast("已下載行事曆檔，打開它就會加到手機／電腦行事曆（開賣前 5 分鐘提醒）。");
   }
   if (q) { setCal(false); handleLink(q.dataset.calquick); }
+  const ic = e.target.closest("[data-intelcal]");
+  if (ic) {
+    const it = intel.items.find(i => i.link === ic.dataset.intelcal), f = document.getElementById("calForm");
+    if (!it || !f) return;
+    f.elements.name.value = it.title.slice(0, 80);
+    if (it.release) f.elements.at.value = releaseLocal(it.release);
+    f.elements.url.value = it.link;
+    f.scrollIntoView({ behavior: "smooth", block: "center" });
+    toast(it.release ? (it.release.includes("T") ? "已帶入名稱、時間和網址，確認後按「加入日曆」。" : "已帶入日期（時間先填 10:00，請改成正確時間），確認後按「加入日曆」。")
+                     : "已帶入名稱和網址，請填發售時間後按「加入日曆」。");
+  }
 });
 // Live countdowns + reminders while the page is open (2 minutes before, and at the time).
 const reminded = new Set();

@@ -109,5 +109,33 @@
       "exclude_keywords": [],
       "size_priority": []
     }
-  ]
+  ],
+  "intel": {
+    "feeds": [
+      {
+        "name": "Hypebeast",
+        "url": "https://hypebeast.com/feed"
+      },
+      {
+        "name": "Sneaker News",
+        "url": "https://sneakernews.com/feed/"
+      },
+      {
+        "name": "Highsnobiety",
+        "url": "https://www.highsnobiety.com/feed/"
+      }
+    ],
+    "keywords": [
+      "kith",
+      "supreme",
+      "new balance",
+      "human made",
+      "bape",
+      "stussy",
+      "stüssy",
+      "palace",
+      "m&m"
+    ],
+    "interval": 1800
+  }
 }

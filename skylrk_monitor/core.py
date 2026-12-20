@@ -255,12 +255,14 @@ def migrate_config(raw):
         if c:
             ids.add(c["id"])
             out.append(c)
-    cfg = {k: v for k, v in raw.items() if k not in ("store", "targets", "currency", "stores", "price_alerts", "pages")}
+    cfg = {k: v for k, v in raw.items() if k not in ("store", "targets", "currency", "stores", "price_alerts", "pages", "intel")}
     cfg["version"] = 2
     cfg["stores"] = out
     pages = clean_pages(raw.get("pages"))
     if pages:
         cfg["pages"] = pages
+    if isinstance(raw.get("intel"), dict):
+        cfg["intel"] = clean_intel(raw["intel"])
     return cfg
 
 
@@ -925,6 +927,16 @@ def _send_payload(webhook_url, p):
             ],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+    elif p["kind"] == "intel":
+        embed = {
+            "title": f"情報　{store}",
+            "url": p["url"],
+            "description": f"[{p['title']}]({p['url']})",
+            "color": 0x3498DB,
+            "fields": [{"name": "摘要", "value": p["reason"] or "—", "inline": False},
+                       {"name": "加入發售日曆", "value": DASHBOARD_URL, "inline": False}],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
     elif p["kind"] == "page":
         embed = {
             "title": f"網頁有貨　{store}",
@@ -1045,6 +1057,9 @@ def _telegram_text(p):
                  f"款式：{_esc(p['label'])}", f"價格：{_esc(old_text)} → <b>{_esc(price_text)}</b>",
                  "目前" + ("有貨" if p.get("available") else "缺貨")]
         buttons = [("商品頁", product_url)] + ([("直接結帳", cart_url)] if p.get("available") else [])
+    elif p["kind"] == "intel":
+        lines = [f"📰 <b>情報</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>"] + ([_esc(p["reason"])] if p.get("reason") else [])
+        buttons = [("看文章", p["url"]), ("發售日曆", DASHBOARD_URL)]
     elif p["kind"] == "page":
         lines = [f"🟢 <b>網頁有貨</b>　{_esc(store)}", f"<b>{_esc(p['title'])}</b>",
                  f"判斷依據：{_esc(p['reason'])}", "非 Shopify 網頁監測，請到官網確認。"]
@@ -2088,6 +2103,258 @@ def check_pages(config, state, webhook_url, log=print, telegram=None, fetch=None
     return state
 
 
+# ---------- 情報站 (release news feeds) ----------
+#
+# config.json "intel": {"feeds": [{"name", "url"}], "keywords": [...], "interval": 1800}
+# Reads the RSS / Atom feeds that news sites publish for feed readers (the
+# same thing a feed-reader app does: no page scraping), keeps the recent
+# items, alerts on new ones that match the keywords, and guesses a release
+# date from the headline so it can be added to the 發售日曆 with one click.
+
+INTEL_FEEDS = (
+    {"name": "Hypebeast", "url": "https://hypebeast.com/feed"},
+    {"name": "Sneaker News", "url": "https://sneakernews.com/feed/"},
+    {"name": "Highsnobiety", "url": "https://www.highsnobiety.com/feed/"},
+)
+INTEL_MIN_INTERVAL = 900
+INTEL_KEEP = 120
+
+
+def clean_intel(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    feeds, seen = [], set()
+    for f in raw.get("feeds") if isinstance(raw.get("feeds"), list) else [dict(x) for x in INTEL_FEEDS]:
+        f = f if isinstance(f, dict) else {"url": f}
+        url = str(f.get("url") or "").strip()
+        if not re.match(r"^https?://", url, re.I):
+            url = "https://" + url if url else ""
+        try:
+            host = normalize_domain(url)
+        except ValueError:
+            continue
+        if url in seen or is_ticket_site(host):
+            continue
+        seen.add(url)
+        feeds.append({"name": str(f.get("name") or "").strip() or host, "url": url})
+    try:
+        iv = int(raw.get("interval") or 1800)
+    except (TypeError, ValueError):
+        iv = 1800
+    return {"enabled": raw.get("enabled", True) is not False, "feeds": feeds,
+            "keywords": _word_list(raw.get("keywords"), ()), "interval": max(INTEL_MIN_INTERVAL, min(86400, iv))}
+
+
+def _xml_text(el, *names):
+    for n in names:
+        for child in el:
+            tag = child.tag.rsplit("}", 1)[-1].lower()
+            if tag == n:
+                if n == "link" and child.get("href"):
+                    if child.get("rel") in (None, "alternate"):
+                        return child.get("href").strip()
+                    continue
+                return (child.text or "").strip()
+    return ""
+
+
+def parse_feed(xml_text):
+    """RSS 2.0 / Atom -> [{"title", "link", "published" (ISO, UTC), "summary"}]."""
+    import xml.etree.ElementTree as ET
+    from email.utils import parsedate_to_datetime
+
+    if "<!ENTITY" in (xml_text or "")[:4000]:
+        raise ValueError("feed declares entities; refused")
+    root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
+    out = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1].lower()
+        if tag not in ("item", "entry"):
+            continue
+        title = html.unescape(re.sub(r"<[^>]+>", "", _xml_text(el, "title")))
+        link = _xml_text(el, "link") or _xml_text(el, "guid", "id")
+        when = _xml_text(el, "pubdate", "published", "updated", "date")
+        published = ""
+        if when:
+            try:
+                dt = parsedate_to_datetime(when)
+            except (TypeError, ValueError):
+                try:
+                    dt = datetime.fromisoformat(when.replace("Z", "+00:00"))
+                except ValueError:
+                    dt = None
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                published = dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+        summary = _xml_text(el, "description", "summary")
+        summary = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", summary))).strip()[:300]
+        if title and link.startswith("http"):
+            out.append({"title": title[:200], "link": link, "published": published, "summary": summary})
+    return out
+
+
+_MONTHS = {m: i for i, ms in enumerate((("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"),
+                                        ("may",), ("jun", "june"), ("jul", "july"), ("aug", "august"),
+                                        ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+                                        ("dec", "december")), 1) for m in ms}
+_MONTH_RE = "|".join(sorted(_MONTHS, key=len, reverse=True))
+
+
+def _nth_sunday(year, month, n):
+    d = datetime(year, month, 1)
+    d += timedelta(days=(6 - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def _last_sunday(year, month):
+    d = datetime(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+    return d - timedelta(days=(d.weekday() + 1) % 7)
+
+
+def _zone_offset(zone, day):
+    """Hours from UTC for a few zones release news uses (no tz database needed)."""
+    zone = zone.upper()
+    us_dst = _nth_sunday(day.year, 3, 2) <= day < _nth_sunday(day.year, 11, 1)
+    eu_dst = _last_sunday(day.year, 3) <= day < _last_sunday(day.year, 10)
+    return {"ET": -4 if us_dst else -5, "EST": -5, "EDT": -4, "PT": -7 if us_dst else -8, "PST": -8, "PDT": -7,
+            "CT": -5 if us_dst else -6, "UK": 1 if eu_dst else 0, "BST": 1, "GMT": 0, "UTC": 0,
+            "CET": 2 if eu_dst else 1, "JST": 9, "KST": 9, "HKT": 8}.get(zone)
+
+
+def guess_release(text, now):
+    """Release date (and time, if given) mentioned in a headline/summary, as a
+    local naive datetime -> (datetime, has_time), or None. `now` is local naive."""
+    t = " " + re.sub(r"\s+", " ", text or "") + " "
+    low = t.lower()
+    m = (re.search(rf"\b({_MONTH_RE})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", low)
+         or re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_RE})\b", low))
+    month = day = None
+    if m:
+        a, b = m.groups()
+        month, day = (_MONTHS[a], int(b)) if a in _MONTHS else (_MONTHS[b], int(a))
+    else:
+        m = re.search(r"(\d{1,2})\s*月\s*(\d{1,2})\s*[日號]", t) or re.search(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])", t)
+        if m:
+            month, day = int(m.group(1)), int(m.group(2))
+    if not month or not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    year = now.year
+    try:
+        when = datetime(year, month, day)
+        if when < now - timedelta(days=60):
+            when = datetime(year + 1, month, day)
+    except ValueError:
+        return None
+    if when > now + timedelta(days=300):
+        return None
+    tm = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\s*(e[sd]?t|p[sd]?t|ct|bst|gmt|utc|uk|cet|jst|kst|hkt)?\b", low) \
+        or re.search(r"\b(\d{1,2}):(\d{2})\b()\s*(e[sd]?t|p[sd]?t|ct|bst|gmt|utc|uk|cet|jst|kst|hkt)?", low)
+    if not tm:
+        return when, False
+    hh, mm = int(tm.group(1)), int(tm.group(2) or 0)
+    ampm = (tm.group(3) or "").replace(".", "")
+    if ampm == "pm" and hh < 12:
+        hh += 12
+    if ampm == "am" and hh == 12:
+        hh = 0
+    if hh > 23 or mm > 59:
+        return when, False
+    off = _zone_offset(tm.group(4) or "", when) if tm.group(4) else None
+    if off is None:  # a time without a zone is ambiguous: keep the date only
+        return when, False
+    when = when.replace(hour=hh, minute=mm)
+    local_off = datetime.now().astimezone().utcoffset().total_seconds() / 3600
+    return when + timedelta(hours=round(local_off - off, 2)), True
+
+
+def intel_matches(item, keywords):
+    if not keywords:
+        return True
+    text = f"{item.get('title', '')} {item.get('summary', '')}".lower()
+    return any(k.lower() in text for k in keywords)
+
+
+def fetch_feed_text(url, max_bytes=2_000_000):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                               "Accept": "application/rss+xml,application/atom+xml,application/xml,text/xml"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read(max_bytes)
+        charset = resp.headers.get_content_charset() or "utf-8"
+    return raw.decode(charset, errors="replace")
+
+
+def _release_text(release):
+    """'2026-12-27T16:00Z' -> '12/28 00:00（台灣時間）' style text in this machine's zone."""
+    if "T" in release:
+        try:
+            t = datetime.fromisoformat(release.replace("Z", "+00:00")).astimezone()
+            return t.strftime("%m/%d %H:%M") + "（本地時間）"
+        except ValueError:
+            return release
+    return release[5:].replace("-", "/") + "（時間未寫）"
+
+
+def _intel_payload(item):
+    return {"kind": "intel", "store": item.get("source") or normalize_domain(item["link"]),
+            "handle": item["link"], "title": item["title"], "url": item["link"],
+            "reason": (f"可能的發售時間：{_release_text(item['release'])}" if item.get("release") else item.get("summary", "")[:150]),
+            "attempts": 0, "next_retry": 0, "queued_at": time.time()}
+
+
+def check_intel(config, state, webhook_url, log=print, telegram=None, fetch=None, now_ts=None, honor_intervals=True):
+    """Read the 情報站 feeds when due; state["_intel"] = {"items": [...newest first],
+    "feeds": {url: {checked, error, count}}, "baseline": [urls done]}. New items
+    that match the keywords are alerted (a feed's first read is silent)."""
+    intel = clean_intel(config.get("intel"))
+    book = state.setdefault("_intel", {})
+    now_ts = time.time() if now_ts is None else now_ts
+    if not intel["enabled"] or not intel["feeds"]:
+        return state
+    last = book.get("checked_ts")
+    if honor_intervals and isinstance(last, (int, float)) and now_ts - last < intel["interval"] - 1:
+        return state
+    book["checked_ts"] = round(now_ts, 1)
+    items = {i["link"]: i for i in book.get("items") or [] if isinstance(i, dict) and i.get("link")}
+    feeds = book.setdefault("feeds", {})
+    baseline = set(book.get("baseline") or [])
+    local_now = datetime.fromtimestamp(now_ts)
+    for f in intel["feeds"]:
+        rec = feeds.setdefault(f["url"], {})
+        rec["checked"] = datetime.fromtimestamp(now_ts, timezone.utc).isoformat(timespec="seconds")
+        try:
+            got = parse_feed((fetch or fetch_feed_text)(f["url"]))
+        except Exception as e:  # noqa: BLE001
+            code = getattr(e, "code", None)
+            rec["error"] = (f"HTTP {code}" if code else str(e)[:120])
+            log(f"[情報] {f['name']}: 讀取失敗 {rec['error']}")
+            continue
+        rec.pop("error", None)
+        rec["count"] = len(got)
+        first = f["url"] not in baseline
+        for it in got:
+            if it["link"] in items:
+                continue
+            it["source"] = f["name"]
+            it["seen"] = rec["checked"]
+            guess = guess_release(f"{it['title']} {it['summary']}", local_now)
+            if guess:  # with a time: UTC ISO (the web page shows it in the viewer's zone); else the date
+                it["release"] = (guess[0].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ") if guess[1]
+                                 else guess[0].strftime("%Y-%m-%d"))
+            it["match"] = intel_matches(it, intel["keywords"])
+            items[it["link"]] = it
+            if it["match"] and not first:
+                log(f"  -> 情報! {f['name']}: {it['title']}")
+                log(f"INTEL_EVENT {it['link']} {it['title']}")
+                _queue_alert(state, _intel_payload(it), webhook_url, telegram)
+        baseline.add(f["url"])
+    book["baseline"] = sorted(baseline & {f["url"] for f in intel["feeds"]})
+    for url in [u for u in feeds if u not in {f["url"] for f in intel["feeds"]}]:
+        del feeds[url]
+    book["items"] = sorted(items.values(), key=lambda i: i.get("published") or i.get("seen") or "", reverse=True)[:INTEL_KEEP]
+    book["keywords"] = intel["keywords"]
+    return state
+
+
 def _cooldown_seconds(streak):
     return min(600, 60 * (2 ** max(0, streak - 1)))
 
@@ -2132,6 +2399,11 @@ def check_all(config, state, webhook_url, log=print, telegram=None, event_log=No
             log(f"  ! 頁面監測失敗 {e}")
     elif state.get("_pages"):
         state.pop("_pages", None)
+    if config.get("intel"):
+        try:
+            check_intel(config, state, webhook_url, log=log, telegram=telegram, honor_intervals=honor_intervals)
+        except Exception as e:  # noqa: BLE001
+            log(f"  ! 情報站讀取失敗 {e}")
     # Forget stores that were removed from the config.
     ids = {st["id"] for st in config["stores"]}
     for sid in [k for k in buckets if k not in ids]:
@@ -2166,15 +2438,52 @@ def run_check(config_path=DEFAULT_CONFIG, state_path=DEFAULT_STATE, log=print, e
 WEB_REQUEST_RE = re.compile(r"^\s*(watch|unwatch)\s*[:：]\s*(\S+)\s*$", re.I)
 
 
+INTEL_REQUEST_RE = re.compile(r"^\s*intel\s*[:：]\s*(add|remove|feed|unfeed)\s+(.+?)\s*$", re.I)
+
+
+def intel_request(config, action, arg):
+    """'intel: add kith, supreme' / 'remove kith' / 'feed https://...' / 'unfeed https://...'.
+    Returns (action, arg, message)."""
+    intel = clean_intel(config.get("intel"))
+    if action in ("add", "remove"):
+        words = _word_list(arg, ())
+        if not words:
+            raise ValueError("請給關鍵字，例：intel: add kith, supreme")
+        if action == "add":
+            intel["keywords"] = intel["keywords"] + [w for w in words if w not in intel["keywords"]]
+        else:
+            intel["keywords"] = [w for w in intel["keywords"] if w not in words]
+        msg = f"情報關鍵字：{'、'.join(intel['keywords']) or '（沒有，全部都通知）'}"
+    else:
+        url = arg.split()[0]
+        if not re.match(r"^https?://", url, re.I):
+            url = "https://" + url
+        host = normalize_domain(url)
+        if action == "feed":
+            if is_ticket_site(host):
+                raise ValueError(f"{host} 是售票網站，不支援。")
+            if url not in {f["url"] for f in intel["feeds"]}:
+                intel["feeds"].append({"name": host, "url": url})
+            msg = f"已加入情報來源：{url}（第一次只記錄，之後有新文章才通知）"
+        else:
+            intel["feeds"] = [f for f in intel["feeds"] if f["url"] != url]
+            msg = f"已移除情報來源：{url}"
+    config["intel"] = intel
+    return action, arg, msg
+
+
 def web_watch_request(config, title):
     """Apply a request the web page sends as a GitHub issue title:
     'watch: shop.example.com' adds the shop as a catalog-only store
     (the monitor reads it server-side, so the page can show shops that
     block browser reads); 'unwatch: shop.example.com' removes a store the
     web page added. Returns (action, domain, message); raises ValueError."""
+    im = INTEL_REQUEST_RE.match(title or "")
+    if im:
+        return intel_request(config, im.group(1).lower(), im.group(2))
     m = WEB_REQUEST_RE.match(title or "")
     if not m:
-        raise ValueError("看不懂的請求，標題要是 watch: 網域 或 unwatch: 網域")
+        raise ValueError("看不懂的請求，標題要是 watch: 網域、unwatch: 網域 或 intel: add 關鍵字")
     action, dom = m.group(1).lower(), normalize_domain(m.group(2))
     if action == "watch":
         st, created = add_store(config, dom)

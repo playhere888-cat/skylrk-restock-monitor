@@ -2,7 +2,8 @@ name: Web page watch request
 
 # The web page (docs/index.html) cannot read shops that block browser
 # requests. Its "交給 GitHub 監測" button opens an issue titled
-# "watch: shop.example.com" (or "unwatch: ..."); this workflow adds the shop
+# "watch: shop.example.com" (or "unwatch: ..."); "intel: add kith" changes the
+# 情報站 keywords / feeds. This workflow adds the shop
 # to config.json as a catalog-only store, runs one check so the page has data
 # right away, then answers and closes the issue. Only the repository owner's
 # issues are acted on.
@@ -23,7 +24,8 @@ jobs:
   apply:
     if: >-
       github.event.issue.user.login == github.repository_owner &&
-      (startsWith(github.event.issue.title, 'watch') || startsWith(github.event.issue.title, 'unwatch'))
+      (startsWith(github.event.issue.title, 'watch') || startsWith(github.event.issue.title, 'unwatch') ||
+       startsWith(github.event.issue.title, 'intel'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

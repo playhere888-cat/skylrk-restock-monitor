@@ -56,7 +56,7 @@ def main(argv=None):
     p_serve = sub.add_parser("serve", help="啟動本機網頁介面")
     p_serve.add_argument("--port", type=int, default=8765)
     sub.add_parser("gui", help="啟動桌面 GUI 程式（Shopify Monitor 視窗）")
-    p_web = sub.add_parser("web-request", help="（GitHub Actions 用）套用網頁送來的 watch:/unwatch: 請求")
+    p_web = sub.add_parser("web-request", help="（GitHub Actions 用）套用網頁送來的 watch:/unwatch:/intel: 請求")
     p_web.add_argument("title")
     p_web.add_argument("--report", action="store_true", help="只回報這家店第一次檢查的結果")
 
@@ -81,6 +81,11 @@ def main(argv=None):
             print(str(e))
             sys.exit(1)
         core.save_json(args.config, config)
+        if core.INTEL_REQUEST_RE.match(args.title or ""):   # read the feeds again right away
+            state = core.load_json(args.state, {})
+            if isinstance(state.get("_intel"), dict):
+                state["_intel"].pop("checked_ts", None)
+                core.save_json(args.state, state)
         print(msg)
     elif cmd == "watch":
         interval = max(5, args.interval)

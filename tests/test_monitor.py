@@ -1123,3 +1123,76 @@ class CalendarReminderTests(unittest.TestCase):
         finally:
             core.send_status_telegram, core.send_status_discord = orig
         self.assertEqual(got[0], ("tg", "⏰ 開賣了", ["Kith", "https://k"]))
+
+
+RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>News</title>
+<item><title>Kith x M&amp;M's Collection Release Date: December 20, 11AM ET</title><link>https://news.example.com/kith-mm</link>
+<pubDate>Mon, 14 Dec 2026 15:00:00 +0000</pubDate><description>&lt;p&gt;Drops Saturday on kith.com&lt;/p&gt;</description></item>
+<item><title>Best Coffee Tables</title><link>https://news.example.com/tables</link><pubDate>Mon, 14 Dec 2026 10:00:00 +0000</pubDate></item>
+</channel></rss>"""
+ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Supreme 12月24日 發售</title>
+<link rel="alternate" href="https://atom.example.com/sup"/><updated>2026-12-15T01:00:00Z</updated><summary>Week 17</summary></entry></feed>"""
+
+
+class IntelTests(unittest.TestCase):
+    def test_parse_rss_and_atom(self):
+        items = core.parse_feed(RSS)
+        self.assertEqual(items[0]["title"], "Kith x M&M's Collection Release Date: December 20, 11AM ET")
+        self.assertEqual(items[0]["published"], "2026-12-14T15:00:00+00:00")
+        self.assertEqual(items[0]["summary"], "Drops Saturday on kith.com")
+        self.assertEqual(core.parse_feed(ATOM)[0]["link"], "https://atom.example.com/sup")
+        with self.assertRaises(ValueError):
+            core.parse_feed('<!DOCTYPE x [<!ENTITY a "b">]><rss/>')
+
+    def test_guess_release(self):
+        from datetime import datetime
+        now = datetime(2026, 12, 15, 12, 0)
+        self.assertEqual(core.guess_release("Release Date: December 20", now), (datetime(2026, 12, 20), False))
+        self.assertEqual(core.guess_release("Supreme 12月24日 發售", now)[0].date().isoformat(), "2026-12-24")
+        self.assertEqual(core.guess_release("Drops Jan 3rd", now)[0].year, 2027, "early next year")
+        self.assertIsNone(core.guess_release("Best Coffee Tables", now))
+        self.assertEqual(core.guess_release("Dec 20 at 11:00", now), (datetime(2026, 12, 20), False), "no zone: date only")
+        when, has_time = core.guess_release("Dec 20, 11AM ET", now)
+        self.assertTrue(has_time)
+        local_off = datetime.now().astimezone().utcoffset().total_seconds() / 3600
+        self.assertEqual(when, datetime(2026, 12, 20, 11) + core.timedelta(hours=local_off + 5))
+
+    def test_check_intel_baseline_then_alert(self):
+        cfg = core.migrate_config({"stores": [], "intel": {"feeds": [{"name": "N", "url": "https://news.example.com/feed"}],
+                                                           "keywords": ["kith", "supreme"]}})
+        state, queued, feed = {}, [], {"v": RSS}
+        orig = core._queue_alert
+        core._queue_alert = lambda st, p, w, t: queued.append(p)
+        try:
+            core.check_intel(cfg, state, "", log=lambda *a: None, fetch=lambda u: feed["v"], now_ts=1_797_000_000)
+            self.assertEqual(queued, [], "first read is a silent baseline")
+            self.assertEqual(len(state["_intel"]["items"]), 2)
+            feed["v"] = RSS.replace("</channel>", "<item><title>Supreme Week 17 Droplist</title><link>https://news.example.com/sup17</link></item></channel>") \
+                .replace("<item><title>Best", "<item><title>Nike Air Max Day</title><link>https://news.example.com/nike</link></item><item><title>Best")
+            core.check_intel(cfg, state, "", log=lambda *a: None, fetch=lambda u: feed["v"], now_ts=1_797_000_100)
+            self.assertEqual(queued, [], "interval respected")
+            core.check_intel(cfg, state, "", log=lambda *a: None, fetch=lambda u: feed["v"], now_ts=1_797_002_000)
+            self.assertEqual([p["title"] for p in queued], ["Supreme Week 17 Droplist"], "only keyword matches alert")
+        finally:
+            core._queue_alert = orig
+        kith = next(i for i in state["_intel"]["items"] if "kith" in i["link"])
+        self.assertTrue(kith["match"])
+        self.assertEqual(kith["release"], "2026-12-20T16:00Z", "11AM ET in UTC")
+        self.assertIn("情報", core._telegram_text(queued[0])[0])
+
+
+class IntelRequestTests(unittest.TestCase):
+    def test_keyword_and_feed_requests(self):
+        cfg = core.migrate_config({"stores": []})
+        _, _, msg = core.web_watch_request(cfg, "intel: add Kith, supreme")
+        self.assertEqual(cfg["intel"]["keywords"], ["kith", "supreme"])
+        self.assertEqual(len(cfg["intel"]["feeds"]), len(core.INTEL_FEEDS), "default feeds")
+        core.web_watch_request(cfg, "intel: remove kith")
+        self.assertEqual(cfg["intel"]["keywords"], ["supreme"])
+        core.web_watch_request(cfg, "intel: feed news.example.com/rss")
+        self.assertIn("https://news.example.com/rss", [f["url"] for f in cfg["intel"]["feeds"]])
+        core.web_watch_request(cfg, "intel: unfeed https://news.example.com/rss")
+        self.assertNotIn("https://news.example.com/rss", [f["url"] for f in cfg["intel"]["feeds"]])
+        with self.assertRaises(ValueError):
+            core.web_watch_request(cfg, "intel: feed https://tixcraft.com/rss")
+        self.assertEqual(core.migrate_config(cfg)["intel"]["keywords"], ["supreme"], "survives reload")
