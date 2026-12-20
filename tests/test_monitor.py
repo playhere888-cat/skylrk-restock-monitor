@@ -1089,3 +1089,37 @@ class DropCalendarTests(unittest.TestCase):
         d1 = core._relay_digest(pay)
         state["_pages"]["https://a.com/p"]["checked"] = "t2"
         self.assertEqual(d1, core._relay_digest(core.relay_payload(cfg, state, drops=[{"name": "D", "at": "2099-01-01 10:00"}])))
+
+
+class CalendarReminderTests(unittest.TestCase):
+    def test_raffle_fields_and_reminders(self):
+        from datetime import datetime
+        ev = [{"name": "Kith x M&M", "at": "2026-12-20 11:00", "url": "https://kith.com/x",
+               "raffle_url": "https://raffle.example.com/k", "raffle_end": "2026-12-19 23:59"},
+              {"name": "t", "at": "2026-12-20 11:00", "raffle_url": "https://kktix.com/x"}]
+        clean = core.drop_events(ev)
+        self.assertEqual(len(clean), 1, "ticket raffle link refused")
+        self.assertEqual(clean[0]["raffle_end"], "2026-12-19 23:59")
+        sent = set()
+        due = core.calendar_reminders(datetime(2026, 12, 19, 23, 0), ev, sent)
+        self.assertEqual([d[1] for d in due], ["⏰ 抽籤 1 小時後截止"])
+        self.assertEqual(due[0][3], "https://raffle.example.com/k")
+        self.assertEqual(core.calendar_reminders(datetime(2026, 12, 19, 23, 2), ev, sent), [], "fires once")
+        self.assertEqual([d[1] for d in core.calendar_reminders(datetime(2026, 12, 19, 23, 50), ev, sent)],
+                         ["⏰ 抽籤 10 分鐘後截止"])
+        self.assertEqual(core.calendar_reminders(datetime(2026, 12, 20, 10, 30), ev, sent), [], "nothing due yet")
+        self.assertEqual([d[1] for d in core.calendar_reminders(datetime(2026, 12, 20, 10, 51), ev, sent)], ["⏰ 10 分鐘後開賣"])
+        self.assertEqual([d[1] for d in core.calendar_reminders(datetime(2026, 12, 20, 11, 0), ev, sent)], ["⏰ 開賣了"])
+        self.assertEqual(core.calendar_reminders(datetime(2026, 12, 20, 12, 0), ev, set()), [], "old reminders not replayed")
+
+    def test_push_reminder_channels(self):
+        orig = (core.send_status_telegram, core.send_status_discord)
+        got = []
+        core.send_status_telegram = lambda tg, store, lines, title="": got.append(("tg", title, lines)) or True
+        core.send_status_discord = lambda hook, store, lines, title="": got.append(("dc", title, lines)) or True
+        try:
+            self.assertEqual(core.push_reminder("https://discord/hook", ("1:x", "2"), "⏰ 開賣了", "Kith", "https://k"), ["Telegram", "Discord"])
+            self.assertEqual(core.push_reminder("", None, "t", "b"), [])
+        finally:
+            core.send_status_telegram, core.send_status_discord = orig
+        self.assertEqual(got[0], ("tg", "⏰ 開賣了", ["Kith", "https://k"]))

@@ -36,6 +36,11 @@
   .cal-form { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .cal-form input { font-size:15px; padding:9px 10px; border:1px solid #c9d4e4; border-radius:10px; min-width:0; }
   .cal-form .full { grid-column:1 / -1; }
+  .cal-form .lbl { display:flex; flex-direction:column; font-size:12px; color:#33475e; gap:3px; }
+  .cal-form .hint { margin:0; font-size:12px; color:#6b7a90; }
+  .cal-item .rf { font-size:13px; color:#a35d00; }
+  .tg-steps { margin:6px 0 0; padding-left:20px; font-size:14px; line-height:1.65; }
+  .tg-steps code { background:#eef2f8; border-radius:4px; padding:0 4px; }
   .cal-item { display:flex; gap:10px; align-items:flex-start; justify-content:space-between; border-top:1px solid #e3e9f2; padding:10px 0; }
   .cal-item:first-of-type { border-top:0; }
   .cal-item .when { font-weight:700; }
@@ -781,17 +786,20 @@ let drops = (() => { try { const d = JSON.parse(localStorage.getItem(DROPS_KEY) 
 const saveDrops = () => { try { localStorage.setItem(DROPS_KEY, JSON.stringify(drops)); } catch {} };
 const dropTime = d => new Date(String(d.at).replace(" ", "T")).getTime();
 const dropKey = d => `${d.at}|${d.name}`;
+const endTime = d => d.raffle_end ? new Date(String(d.raffle_end).replace(" ", "T")).getTime() : NaN;
 function allDrops() {
   const mine = drops.map(d => ({ ...d, src: "web" }));
   const keys = new Set(mine.map(dropKey));
   const desk = relayDrops.filter(d => !keys.has(dropKey(d))).map(d => ({ ...d, src: "desktop" }));
-  return mine.concat(desk).filter(d => !isNaN(dropTime(d)) && dropTime(d) > Date.now() - 864e5).sort((a, b) => dropTime(a) - dropTime(b));
+  const last = d => Math.max(dropTime(d), d.raffle_end ? endTime(d) || 0 : 0);
+  return mine.concat(desk).filter(d => !isNaN(dropTime(d)) && last(d) > Date.now() - 864e5).sort((a, b) => dropTime(a) - dropTime(b));
 }
 function countdown(ms) {
   if (ms <= 0) return ms > -15 * 6e4 ? "開賣中！" : `已開賣 ${Math.round(-ms / 36e5) || 1} 小時`;
   const m = Math.ceil(ms / 6e4), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
   return "還有 " + (d ? `${d} 天 ${h} 小時` : h ? `${h} 小時 ${mm} 分` : `${mm} 分鐘`);
 }
+const raffleLeft = ms => ms <= 0 ? "已截止" : countdown(ms).replace("還有", "剩");
 function setCal(on) {
   showCal = on;
   const b = document.getElementById("calBtn");
@@ -809,14 +817,28 @@ function renderCal(list) {
         <input class="full" name="name" placeholder="名稱，例：Kith x M&M's Bomber" required maxlength="80">
         <input name="at" type="datetime-local" value="${local}" required aria-label="發售時間">
         <input name="url" type="text" inputmode="url" autocapitalize="off" placeholder="官網或商品網址（選填）" aria-label="網址">
+        <input name="raffle_url" type="text" inputmode="url" autocapitalize="off" placeholder="抽籤網址（選填）" aria-label="抽籤網址">
+        <label class="lbl">抽籤截止（選填）<input name="raffle_end" type="datetime-local" aria-label="抽籤截止時間"></label>
+        <p class="hint full">抽籤只記錄和提醒（截止前 1 小時、10 分鐘），報名要你自己去。</p>
         <button class="btn buy full" type="submit">加入日曆</button>
       </form></section>
     <section class="card"><h2>即將發售（${items.length}）</h2>${items.length ? items.map(d => {
       const t = dropTime(d), prod = d.url && /\/products\/[A-Za-z0-9_-]+/.test(d.url);
       return `<div class="cal-item"><div><div class="when">${esc(fmt(t))}　${esc(d.name)}${d.src === "desktop" ? ` <span class="badge host">電腦</span>` : ""}</div>
-        <div class="cd${t - Date.now() <= 0 ? " live" : ""}" data-cd="${t}">${countdown(t - Date.now())}</div></div>
-        <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
+        <div class="cd${t - Date.now() <= 0 ? " live" : ""}" data-cd="${t}">${countdown(t - Date.now())}</div>
+        ${d.raffle_end || d.raffle_url ? `<div class="rf">🎟 抽籤${!isNaN(endTime(d)) ? `截止 ${esc(fmt(endTime(d)))}　<span data-rf="${endTime(d)}">${raffleLeft(endTime(d) - Date.now())}</span>` : ""}</div>` : ""}</div>
+        <div class="acts">${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">開官網</a>` : ""}${d.raffle_url ? `<a href="${esc(d.raffle_url)}" target="_blank" rel="noopener">去抽籤</a>` : ""}${prod ? `<button data-calquick="${esc(d.url)}">加入快選</button>` : ""}<button data-calics="${esc(dropKey(d))}">加到行事曆</button>${d.src === "web" ? `<button data-caldel="${esc(dropKey(d))}">刪除</button>` : ""}</div></div>`;
     }).join("") : `<p class="note">還沒有發售日。</p>`}</section>
+    <section class="card" id="tgGuide"><h2>📱 手機推播（網頁關著也收得到）</h2>
+      <p class="note" style="text-align:left;padding:0">網頁本身只能在開著時提醒。要網頁關著也收得到，用免費的 Telegram：補貨、上新、降價、網頁監測，以及這個日曆的開賣和抽籤截止提醒，都會推到手機。</p>
+      <ol class="tg-steps">
+        <li>手機裝 Telegram，搜尋 <code>@BotFather</code>，傳 <code>/newbot</code>，照指示取名，會拿到一串 <b>Bot Token</b>（像 <code>123456:ABC…</code>）。</li>
+        <li>點 BotFather 給你的 Bot 連結，對它傳一則 <code>/start</code>。</li>
+        <li><b>桌面程式</b>：設定 → 通知 → 貼上 Bot Token → 按「自動偵測」帶出 Chat ID → 儲存 → 主畫面按「測試通知」，手機收到就完成。</li>
+        <li>這個日曆要推到手機：在桌面程式「設定 → 日曆・網頁」加入發售日；或在這裡按「加到行事曆」，由手機行事曆提醒。</li>
+        <li><b>GitHub 監測</b>（電腦沒開也會監測）也要推播的話：到 GitHub 專案 Settings → Secrets and variables → Actions，新增 <code>TELEGRAM_BOT_TOKEN</code> 和 <code>TELEGRAM_CHAT_ID</code> 兩個 secret。</li>
+      </ol>
+      <p class="note" style="text-align:left;padding:8px 0 0">Token 等於 Bot 的密碼：只貼在桌面程式或 GitHub Secrets，不要傳給別人或貼在聊天裡。</p></section>
     ${relayPages.length ? `<section class="card"><h2>電腦的網頁監測（非 Shopify）</h2>${relayPages.map(pg => `<div class="cal-item"><div>
         <div><a href="${esc(pg.url)}" target="_blank" rel="noopener">${esc(pg.name)}</a></div>
         <div class="meta"><span class="pg-st">${pg.error ? "⚠️ 讀取失敗" : PAGE_ST[pg.status] || "⏳ 等待檢查"}</span>　${esc(pg.error || pg.reason || "")}${pg.checked ? `　·　${esc(fmt(pg.checked))} 檢查` : ""}</div></div></div>`).join("")}
@@ -830,7 +852,12 @@ function icsFor(d) {
     `UID:${t.getTime()}-${encodeURIComponent(d.name).slice(0, 40)}@mnbot`, `DTSTAMP:${z(new Date())}`, `DTSTART:${z(t)}`,
     `DTEND:${z(new Date(t.getTime() + 30 * 6e4))}`, `SUMMARY:${escI("開賣：" + d.name)}`, ...(d.url ? [`URL:${escI(d.url)}`, `DESCRIPTION:${escI(d.url)}`] : []),
     "BEGIN:VALARM", "TRIGGER:-PT5M", "ACTION:DISPLAY", `DESCRIPTION:${escI(d.name + " 5 分鐘後開賣")}`, "END:VALARM",
-    "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    "END:VEVENT", ...(isNaN(endTime(d)) ? [] : ["BEGIN:VEVENT",
+    `UID:${endTime(d)}-raffle-${encodeURIComponent(d.name).slice(0, 40)}@mnbot`, `DTSTAMP:${z(new Date())}`,
+    `DTSTART:${z(new Date(endTime(d) - 30 * 6e4))}`, `DTEND:${z(new Date(endTime(d)))}`, `SUMMARY:${escI("抽籤截止：" + d.name)}`,
+    ...(d.raffle_url ? [`URL:${escI(d.raffle_url)}`, `DESCRIPTION:${escI(d.raffle_url)}`] : []),
+    "BEGIN:VALARM", "TRIGGER:-PT1H", "ACTION:DISPLAY", `DESCRIPTION:${escI(d.name + " 抽籤 1.5 小時後截止")}`, "END:VALARM", "END:VEVENT"]),
+    "END:VCALENDAR"].join("\r\n");
 }
 document.getElementById("list").addEventListener("submit", e => {
   if (e.target.id !== "calForm") return;
@@ -838,9 +865,13 @@ document.getElementById("list").addEventListener("submit", e => {
   const f = new FormData(e.target), name = String(f.get("name") || "").trim(), at = String(f.get("at") || "").replace("T", " ");
   let url = String(f.get("url") || "").trim();
   if (url && !/^https?:\/\//i.test(url)) url = "https://" + url;
-  if (url && isTicketSite(url)) { toast("依台灣法規，M&N BOT 不做售票網站的工具。", true); return; }
+  let raffle = String(f.get("raffle_url") || "").trim();
+  if (raffle && !/^https?:\/\//i.test(raffle)) raffle = "https://" + raffle;
+  const rend = String(f.get("raffle_end") || "").replace("T", " ");
+  if ((url && isTicketSite(url)) || (raffle && isTicketSite(raffle))) { toast("依台灣法規，M&N BOT 不做售票網站的工具。", true); return; }
   if (!name || isNaN(dropTime({ at }))) { toast("請填名稱和發售時間。", true); return; }
-  drops = drops.filter(d => dropKey(d) !== dropKey({ name, at })).concat([{ name, at, ...(url ? { url } : {}) }]);
+  drops = drops.filter(d => dropKey(d) !== dropKey({ name, at })).concat([{ name, at, ...(url ? { url } : {}),
+    ...(raffle ? { raffle_url: raffle } : {}), ...(rend ? { raffle_end: rend } : {}) }]);
   saveDrops(); render(); toast(`已加入日曆：${name}`);
   try { if ("Notification" in window && Notification.permission === "default") Notification.requestPermission(); } catch {}
 });
@@ -860,14 +891,17 @@ document.getElementById("list").addEventListener("click", e => {
 // Live countdowns + reminders while the page is open (2 minutes before, and at the time).
 const reminded = new Set();
 setInterval(() => {
+  for (const el of document.querySelectorAll("[data-rf]")) el.textContent = raffleLeft(Number(el.dataset.rf) - Date.now());
   for (const el of document.querySelectorAll("[data-cd]")) {
     const ms = Number(el.dataset.cd) - Date.now();
     el.textContent = countdown(ms); el.classList.toggle("live", ms <= 0);
   }
   for (const d of allDrops()) {
-    const ms = dropTime(d) - Date.now();
-    for (const [lead, text] of [[2 * 6e4, "2 分鐘後開賣"], [0, "開賣了！"]]) {
-      const k = dropKey(d) + "|" + lead;
+    const plans = [[dropTime(d), [[2 * 6e4, "2 分鐘後開賣"], [0, "開賣了！"]], "d"]];
+    if (!isNaN(endTime(d))) plans.push([endTime(d), [[60 * 6e4, "抽籤 1 小時後截止"], [10 * 6e4, "抽籤 10 分鐘後截止"]], "r"]);
+    for (const [when, steps, kind] of plans) for (const [lead, text] of steps) {
+      const ms = when - Date.now();
+      const k = dropKey(d) + "|" + kind + lead;
       if (ms <= lead && ms > lead - 6e4 && !reminded.has(k)) {
         reminded.add(k);
         toast(`⏰ ${d.name} ${text}`);

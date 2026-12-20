@@ -1785,28 +1785,88 @@ def drop_schedule(raw):
     }
 
 
+_LOCAL_DT_RE = re.compile(r"\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T]+(\d{1,2})[:：](\d{2})\s*")
+
+
+def _parse_local_dt(text):
+    m = _LOCAL_DT_RE.fullmatch(str(text or ""))
+    if not m:
+        return None
+    try:
+        return datetime(*map(int, m.groups()))
+    except ValueError:
+        return None
+
+
 def drop_events(raw, now=None, keep_days=1):
-    """Normalise the 發售日曆 list: [{"name", "at": "YYYY-MM-DD HH:MM" (local), "url"}],
-    sorted, dropping malformed entries and ones more than `keep_days` old."""
+    """Normalise the 發售日曆 list: [{"name", "at": "YYYY-MM-DD HH:MM" (local), "url",
+    "raffle_url", "raffle_end": "YYYY-MM-DD HH:MM"}], sorted, dropping malformed
+    entries, ticketing sites, and ones whose times are all more than `keep_days` old.
+    Raffle fields are only remembered and reminded: nothing enters a raffle for you."""
     out = []
     for e in raw if isinstance(raw, list) else []:
         if not isinstance(e, dict):
             continue
-        m = re.fullmatch(r"\s*(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[ T]+(\d{1,2})[:：](\d{2})\s*", str(e.get("at") or ""))
-        if not m:
+        at = _parse_local_dt(e.get("at"))
+        if not at:
             continue
-        try:
-            at = datetime(*map(int, m.groups()))
-        except ValueError:
-            continue
-        if now is not None and at < now.replace(tzinfo=None) - timedelta(days=keep_days):
-            continue
+        end = _parse_local_dt(e.get("raffle_end"))
         url = str(e.get("url") or "").strip()
-        if url and is_ticket_site(url):
+        raffle = str(e.get("raffle_url") or "").strip()
+        if (url and is_ticket_site(url)) or (raffle and is_ticket_site(raffle)):
             continue
-        out.append({"name": str(e.get("name") or "").strip() or "發售", "at": at.strftime("%Y-%m-%d %H:%M"),
-                    **({"url": url} if url else {})})
+        if now is not None and max(at, end or at) < now.replace(tzinfo=None) - timedelta(days=keep_days):
+            continue
+        item = {"name": str(e.get("name") or "").strip() or "發售", "at": at.strftime("%Y-%m-%d %H:%M")}
+        if url:
+            item["url"] = url
+        if raffle:
+            item["raffle_url"] = raffle
+        if end:
+            item["raffle_end"] = end.strftime("%Y-%m-%d %H:%M")
+        out.append(item)
     return sorted(out, key=lambda e: e["at"])
+
+
+# (minutes before, text) for calendar reminders pushed to the phone (Telegram / Discord).
+DROP_REMINDERS = ((10, "10 分鐘後開賣"), (0, "開賣了"))
+RAFFLE_REMINDERS = ((60, "抽籤 1 小時後截止"), (10, "抽籤 10 分鐘後截止"))
+
+
+def calendar_reminders(now, events, sent, grace_minutes=5):
+    """Reminders that are due at local datetime `now` and not yet in `sent`
+    (a set of keys, updated in place): [(key, title, body, url)]. A reminder
+    fires once, within `grace_minutes` after its time (so an app opened long
+    after does not replay old ones)."""
+    due = []
+    naive = now.replace(tzinfo=None)
+    for e in drop_events(events, now):
+        plans = [("drop", datetime.strptime(e["at"], "%Y-%m-%d %H:%M"), DROP_REMINDERS, e.get("url") or "")]
+        if e.get("raffle_end"):
+            plans.append(("raffle", datetime.strptime(e["raffle_end"], "%Y-%m-%d %H:%M"), RAFFLE_REMINDERS,
+                          e.get("raffle_url") or e.get("url") or ""))
+        for kind, when, steps, url in plans:
+            for lead, text in steps:
+                fire = when - timedelta(minutes=lead)
+                key = f"{kind}|{e['name']}|{when:%Y-%m-%d %H:%M}|{lead}"
+                if key in sent or not (fire <= naive < fire + timedelta(minutes=grace_minutes)):
+                    continue
+                sent.add(key)
+                body = f"{e['name']}　{when:%m/%d %H:%M}" + ("（抽籤要你自己去報名）" if kind == "raffle" else "")
+                due.append((key, f"⏰ {text}", body, url))
+    return due
+
+
+def push_reminder(webhook_url, telegram, title, body, url=""):
+    """Send a calendar reminder to Discord and/or Telegram (the phone push).
+    Returns the list of channels it reached."""
+    lines = [body] + ([url] if url else [])
+    ok = []
+    if telegram and send_status_telegram(telegram, APP_NAME, lines, title=title):
+        ok.append("Telegram")
+    if webhook_url and send_status_discord(webhook_url, APP_NAME, lines, title=title):
+        ok.append("Discord")
+    return ok
 
 
 def next_drop_event(now, events, raw=None):

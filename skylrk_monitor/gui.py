@@ -375,7 +375,32 @@ class MonitorApp:
                 else:
                     self.add_card("發售模式結束", f"恢復每 {self._interval} 秒檢查。")
             self.stop_flag_wake()
+        self._tick_reminders()
         self.root.after(1000, self._tick_drop)
+
+    def _tick_reminders(self):
+        """Calendar reminders (drop time, raffle deadline): a card here, and a push
+        to the phone through Telegram / Discord when those are set up."""
+        now = time.time()
+        if now - getattr(self, "_reminder_at", 0) < 15:
+            return
+        self._reminder_at = now
+        sent = self.__dict__.setdefault("_reminders_sent", set())
+        due = core.calendar_reminders(datetime.now(), self.settings.get("drop_events"), sent)
+        if not due:
+            return
+        hook, tg = self.webhook(), self.telegram()
+        for _key, title, body, url in due:
+            self.add_card(title, body, url, kind="checkout", action=("打開網址", url) if url else None)
+
+        def work():
+            for _key, title, body, url in due:
+                try:
+                    core.push_reminder(hook, tg, title, body, url)
+                except Exception:  # noqa: BLE001
+                    pass
+        if hook or tg:
+            threading.Thread(target=work, daemon=True).start()
 
     def stop_flag_wake(self):
         """Cut the current wait short so a new interval applies right away."""
@@ -1492,6 +1517,16 @@ class MonitorApp:
         urow.pack(fill="x", padx=12, pady=(4, 0))
         tk.Label(urow, text="網址（選填）", bg=BG, fg=INK).pack(side="left")
         tk.Entry(urow, textvariable=url_var).pack(side="left", fill="x", expand=True, padx=(2, 0))
+        rrow = tk.Frame(ptab, bg=BG)
+        rrow.pack(fill="x", padx=12, pady=(4, 0))
+        raffle_var, rend_var = tk.StringVar(), tk.StringVar()
+        tk.Label(rrow, text="抽籤網址", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(rrow, textvariable=raffle_var).pack(side="left", fill="x", expand=True, padx=(2, 8))
+        tk.Label(rrow, text="截止", bg=BG, fg=INK).pack(side="left")
+        tk.Entry(rrow, textvariable=rend_var, width=16).pack(side="left", padx=(2, 0))
+        tk.Label(ptab, text="抽籤只記錄和提醒（截止前 1 小時、10 分鐘），報名要你自己去。截止例：2026-12-20 23:59。"
+                 "設定好 Telegram 的話，開賣和截止提醒也會推到手機。",
+                 bg=BG, fg=MUTED, font=(SANS, 9), wraplength=560, justify="left", anchor="w").pack(fill="x", padx=12)
 
         def cal_refresh():
             evs = core.drop_events(self.settings.get("drop_events"), datetime.now())
@@ -1500,25 +1535,32 @@ class MonitorApp:
             for e in evs:
                 when = datetime.strptime(e["at"], "%Y-%m-%d %H:%M")
                 cal_list.insert("end", f"{when:%m/%d} {core.WEEKDAYS_ZH[when.weekday()]} {when:%H:%M}　{e['name']}"
-                                + ("　🔗" if e.get("url") else ""))
+                                + ("　🔗" if e.get("url") else "")
+                                + (f"　🎟 抽籤截止 {e['raffle_end'][5:].replace('-', '/')}" if e.get("raffle_end")
+                                   else "　🎟 抽籤" if e.get("raffle_url") else ""))
             if not evs:
                 cal_list.insert("end", "（還沒有發售日。填日期、時間、名稱後按「加入日曆」）")
             return evs
 
         def cal_add():
             url = url_var.get().strip()
-            if url and core.is_ticket_site(url):
+            raffle, rend = raffle_var.get().strip(), rend_var.get().strip()
+            if rend and not core.drop_events([{"at": rend}]):
+                messagebox.showwarning("截止時間看不懂", "抽籤截止請填 2026-12-20 23:59（這台電腦的時區），或留空。", parent=win)
+                return
+            if (url and core.is_ticket_site(url)) or (raffle and core.is_ticket_site(raffle)):
                 messagebox.showwarning("不支援售票網站", "依台灣法規，本程式不做售票網站的監測或搶票工具。", parent=win)
                 return
-            entry = {"name": name_var.get().strip(), "at": f"{date_var.get().strip()} {time_var.get().strip()}", "url": url}
+            entry = {"name": name_var.get().strip(), "at": f"{date_var.get().strip()} {time_var.get().strip()}", "url": url,
+                     "raffle_url": raffle, "raffle_end": rend}
             if not core.drop_events([entry]):
                 messagebox.showwarning("日期時間看不懂", "日期請填 2026-12-20，時間請填 11:00（這台電腦的時區）。", parent=win)
                 return
             self.settings["drop_events"] = core.drop_events(
                 list(self.settings.get("drop_events") or []) + [entry], datetime.now())
             save_settings(self.settings)
-            name_var.set("")
-            url_var.set("")
+            for v in (name_var, url_var, raffle_var, rend_var):
+                v.set("")
             cal_refresh()
 
         def cal_selected():
@@ -1533,16 +1575,17 @@ class MonitorApp:
                 save_settings(self.settings)
                 cal_refresh()
 
-        def cal_open():
+        def cal_open(key="url"):
             evs, i = cal_selected()
-            if i is not None and evs[i].get("url"):
-                self.open_url(evs[i]["url"])
+            if i is not None and evs[i].get(key):
+                self.open_url(evs[i][key])
 
         cbtn = tk.Frame(ptab, bg=BG)
         cbtn.pack(fill="x", padx=12, pady=(6, 0))
         _btn(cbtn, "加入日曆", cal_add, primary=True).pack(side="left")
         _btn(cbtn, "刪除選取", cal_remove).pack(side="left", padx=6)
         _btn(cbtn, "打開網址", cal_open).pack(side="left")
+        _btn(cbtn, "打開抽籤", lambda: cal_open("raffle_url")).pack(side="left", padx=6)
         cal_refresh()
 
         # -- 非 Shopify 網頁監測 --
