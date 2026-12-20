@@ -567,7 +567,7 @@ async function load() {
       age.textContent = "";
     }
     // Heartbeat: prove the monitor is alive (last successful scan + notify delay).
-    const hb = state._heartbeat || {};
+    const hb = state._heartbeat || ((state._health || {}).last_ok ? { last_ok_at: state._health.last_ok } : {});
     const hbEl = document.getElementById("heartbeat");
     if (hbEl && hb.last_ok_at) {
       const okAge = Math.max(0, Math.floor((Date.now() - new Date(hb.last_ok_at).getTime()) / 60000));
