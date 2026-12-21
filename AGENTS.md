@@ -24,3 +24,6 @@
 - `skills/verify-before-claim/SKILL.md`：宣稱完成前附證據，分清備好／推送／上線。
 - `skills/systematic-debugging/SKILL.md`：先找根源附數字，不從查不到推論。
 - `skills/plan-first/SKILL.md`：多步驟先列計畫、驗證方式與紅線。
+
+## Token 用量（2026-12-21）
+- 排程／輪詢先算每日 AI 輪數與免費額度，套用「腳本先擋、AI 後判」；監控與降低方法見同步包 `02-token用量監控與降低使用.md`，不複製全文到本檔。
