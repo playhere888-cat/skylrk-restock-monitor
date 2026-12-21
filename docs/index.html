@@ -34,6 +34,7 @@
   .chip { border:0; border-radius:999px; padding:9px 14px; font-size:14px; background:#fff; cursor:pointer; }
   .chip.on { background:#1f2d3d; color:#fff; }
   .cal-form { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  @media (max-width:560px) { .cal-form { grid-template-columns:1fr; } }
   .cal-form input { font-size:15px; padding:9px 10px; border:1px solid #c9d4e4; border-radius:10px; min-width:0; }
   .cal-form .full { grid-column:1 / -1; }
   .cal-form .lbl { display:flex; flex-direction:column; font-size:12px; color:#33475e; gap:3px; }
@@ -50,7 +51,7 @@
   .cal-item .cd { color:#6d3fd1; font-size:13px; }
   .cal-item .cd.live { color:#0a7d2c; font-weight:700; }
   .cal-item .acts { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
-  .cal-item .acts button, .cal-item .acts a { font-size:13px; padding:6px 10px; border-radius:999px; border:1px solid #c9d4e4; background:#fff; color:#14202e; text-decoration:none; cursor:pointer; }
+  .cal-item .acts button, .cal-item .acts a { font-size:13px; padding:8px 12px; border-radius:999px; border:1px solid #c9d4e4; background:#fff; color:#14202e; text-decoration:none; cursor:pointer; }
   .pg-st { font-weight:700; }
   .kw { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
   .kw .chip { font-size:13px; padding:6px 10px; text-decoration:none; color:#14202e; border:1px solid #c9d4e4; }
@@ -63,11 +64,11 @@
   .card .head { display:flex; gap:12px; align-items:flex-start; }
   .card .info { flex:1; min-width:0; }
   .card img.thumb { width:132px; height:132px; object-fit:cover; border-radius:10px; flex:0 0 auto; background:#eee; }
-  .card h2 a { color:#1a4f9c; text-decoration:none; }
+  .card h2 a { color:#1a4f9c; text-decoration:none; display:inline-block; padding:4px 0; }
   .meta { font-size:13px; color:#555; margin-bottom:8px; }
   .variants { display:flex; flex-wrap:wrap; gap:6px; }
   .v { font-size:14px; border-radius:999px; padding:10px 14px; background:#f0f0f0; color:#666; }
-  .v a { display:inline-block; }
+  .v a { display:block; margin:-10px -14px; padding:10px 14px; }
   .v.in { background:#e2f6e8; color:#0a7d2c; font-weight:600; }
   .v a { color:inherit; text-decoration:none; }
   .actions { margin-top:10px; display:flex; gap:8px; }
@@ -75,7 +76,7 @@
   .btn.buy { background:#111; color:#fff; border-color:#111; }
   .btn.disabled { background:#ccc; border-color:#ccc; pointer-events:none; }
   .btn { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  @media (max-width:420px) { .card img.thumb { width:108px; height:108px; } .v, button.v { font-size:13px; padding:8px 11px; } .btn { font-size:14px; } }
+  @media (max-width:420px) { .card img.thumb { width:108px; height:108px; } .v, button.v { font-size:13px; padding:8px 11px; } .v a { margin:-8px -11px; padding:8px 11px; } .btn { font-size:14px; } }
   button.v { border:0; font:inherit; font-size:14px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
   .v.in.sel { background:#1f8a3d; color:#fff; }
   .note { color:#33475e; font-size:13px; text-align:center; padding:6px 12px 18px; }
@@ -105,8 +106,8 @@
   .tile .t a { color:#1a4f9c; font-weight:700; text-decoration:none; font-size:13px; line-height:1.35;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .tile .t div { font-size:12px; color:#5a6b80; margin-top:4px; }
-  .tile .star { position:absolute; right:7px; top:7px; width:28px; height:28px; border-radius:50%; border:0; cursor:pointer;
-    background:rgba(255,255,255,.92); box-shadow:0 2px 6px rgba(0,0,0,.18); font-size:14px; line-height:28px; padding:0; }
+  .tile .star { position:absolute; right:7px; top:7px; width:36px; height:36px; border-radius:50%; border:0; cursor:pointer;
+    background:rgba(255,255,255,.92); box-shadow:0 2px 6px rgba(0,0,0,.18); font-size:16px; line-height:36px; padding:0; }
   .tile .star.on { background:#ffcc33; }
   .tile .buyrow { display:flex; gap:6px; margin:8px 10px 10px; align-items:stretch; }
   .tile .buyrow select { flex:0 0 auto; max-width:46%; border:1px solid #d7e2f5; border-radius:999px; padding:0 8px; font-size:13px; background:#fff; color:#14202e; font-family:inherit; }
@@ -121,13 +122,13 @@
   .diag { margin:10px 0 0; padding:8px 10px; background:#f4f7fc; border-radius:12px; font-size:12px; color:#3d4c5f; line-height:1.6; }
   .diag b { color:#14202e; }
   .site .n { background:#efe7ff; color:#6d3fd1; border-radius:999px; padding:1px 7px; font-size:11px; font-weight:700; }
-  .site .rm { border:0; background:#eef2f8; border-radius:50%; width:20px; height:20px; font-size:11px; cursor:pointer; color:#5a6b80; padding:0; }
+  .site .rm { border:0; background:#eef2f8; border-radius:50%; width:28px; height:28px; font-size:12px; cursor:pointer; color:#5a6b80; padding:0; }
   .badge.host { background:#e8eef9; color:#33475e; font-weight:600; }
   .badge { display:inline-block; font-size:11px; font-weight:700; border-radius:999px; padding:2px 8px; margin-left:6px; vertical-align:2px; }
   .meta .why { color:#6b7a90; font-size:12px; }
   .badge.soon { background:#efe7ff; color:#6d3fd1; }
   .badge.quick { background:#fff3d6; color:#9a6200; }
-  .linkbtn { border:0; background:none; color:#5a6b80; font-size:12px; text-decoration:underline; cursor:pointer; padding:0 0 0 6px; }
+  .linkbtn { border:0; background:none; color:#5a6b80; font-size:12px; text-decoration:underline; cursor:pointer; padding:6px 2px 6px 8px; }
   .btn.star { background:#fff8e6; border-color:#f3d48a; color:#7a4f00; cursor:pointer; font-family:inherit; }
   .btn.star.on { background:#f5f5f5; color:#777; border-color:#ddd; }
   dialog.sheet { border:0; border-radius:22px; padding:0; width:min(560px, calc(100% - 20px)); max-height:90vh; color:#14202e;
@@ -135,7 +136,7 @@
   dialog.sheet::backdrop { background:rgba(20,32,46,.38); }
   .sheet .top { display:flex; align-items:center; justify-content:space-between; padding:16px 18px 6px; }
   .sheet .top h2 { margin:0; font-size:18px; }
-  .sheet .x { border:0; background:#eef2f8; border-radius:999px; width:32px; height:32px; font-size:16px; cursor:pointer; }
+  .sheet .x { border:0; background:#eef2f8; border-radius:999px; width:36px; height:36px; font-size:16px; cursor:pointer; }
   .sheet .body { padding:4px 18px 6px; overflow:auto; max-height:calc(90vh - 130px); }
   .sheet .sec { background:#f4f7fc; border-radius:16px; padding:12px 14px; margin:10px 0; }
   .sheet h3 { margin:0 0 2px; font-size:15px; }
@@ -161,7 +162,7 @@
   <div class="sub" id="heartbeat"></div>
 </header>
 <div class="toolbar">
-  <input type="search" id="q" placeholder="搜尋，或貼上商品網址" aria-label="搜尋商品或貼上商品網址">
+  <input type="search" id="q" placeholder="搜尋或貼商品網址" aria-label="搜尋商品或貼上商品網址">
   <button class="chip" id="soonBtn" aria-pressed="false">即將發售</button>
   <button class="chip" id="calBtn" aria-pressed="false">發售日曆</button>
   <button class="chip" id="refresh">重新整理</button>
