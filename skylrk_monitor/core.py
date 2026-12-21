@@ -1393,7 +1393,14 @@ def backoff_factor(state):
     return min(8, 2 ** streak) if streak else 1
 
 
-STALL_AFTER_SECS = 600  # 10 minutes without a successful scan = 監測停擺
+STALL_AFTER_SECS = 600  # 10 minutes without a successful scan = dashboard stalled flag
+# Discord stall *alerts* use a much higher bar: GitHub Actions */5 is
+# best-effort and 36-46 minute gaps are routine, and the Muse backup layer
+# (30s fast lane + 5-min gate) keeps watching meanwhile, so a long GitHub
+# gap alone is not a monitoring outage. Alert only on a genuinely long gap,
+# at most once per cooldown window.
+STALL_ALERT_AFTER_SECS = 90 * 60
+STALL_ALERT_COOLDOWN_SECS = 6 * 3600
 
 
 def _parse_iso_ts(value):
@@ -1437,21 +1444,34 @@ def _stall_gap_secs(state, now_ts=None):
     return (now_ts or time.time()) - last_ok
 
 
-def _maybe_stall_alert(state, store, webhook_url, telegram, log):
-    """One 監測停擺 alert per gap: when a round finally runs after >10 min
-    without a successful scan (Actions stall, block, crash), say so once
-    with the gap length instead of silently resuming. Deduped by the
-    last_ok timestamp the alert was sent for."""
-    gap = _stall_gap_secs(state)
-    if gap is None or gap <= STALL_AFTER_SECS:
+def _fmt_taipei(ts):
+    """Epoch seconds -> '12/21 23:56' in Asia/Taipei (UTC+8, no DST)."""
+    return datetime.fromtimestamp(ts, timezone(timedelta(hours=8))).strftime("%m/%d %H:%M")
+
+
+def _maybe_stall_alert(state, store, webhook_url, telegram, log, now_ts=None):
+    """One stall alert per genuinely long GitHub-layer gap (>=90 min without
+    a successful scan), at most once per 6h cooldown. Routine Actions
+    delays (tens of minutes) stay silent: the Muse backup layer keeps
+    monitoring, so they are not an outage. Deduped by the last_ok timestamp
+    the alert was sent for, plus the persisted last-alert time."""
+    now_ts = now_ts or time.time()
+    gap = _stall_gap_secs(state, now_ts)
+    if gap is None or gap < STALL_ALERT_AFTER_SECS:
         return False
     hb = state.get("_heartbeat") if isinstance(state.get("_heartbeat"), dict) else {}
     marker = hb.get("last_ok_at") or (state.get("_health") or {}).get("last_ok")
     if hb.get("stall_alerted_for") == marker:
         return False
+    last_alert_ts = _parse_iso_ts(hb.get("stall_alerted_at"))
+    if last_alert_ts is not None and now_ts - last_alert_ts < STALL_ALERT_COOLDOWN_SECS:
+        return False
     mins = int(gap // 60)
-    lines = [f"⚠️ 監測停擺：{store} 已 {mins} 分鐘沒有成功掃描（上一輪成功 {marker}）。",
-             "本輪已恢復檢查；停擺期間若有補貨可能漏掉，請留意商品頁。"]
+    last_ok_txt = _fmt_taipei(now_ts - gap)
+    lines = [f"⚠️ GitHub 機器人掃描間隔過長：{store} 已 {mins} 分鐘沒有成功掃描"
+             f"（上一輪成功 {last_ok_txt} 台北時間）。",
+             "本輪已恢復檢查。Muse 備援層（30 秒快速通道＋5 分鐘備援）仍在監測，"
+             "這則只是 GitHub 層延遲提醒，不代表監測全停。"]
     sent = False
     if webhook_url and send_status_discord(webhook_url, store, lines, title="監測停擺"):
         sent = True
@@ -1461,6 +1481,7 @@ def _maybe_stall_alert(state, store, webhook_url, telegram, log):
     log(f"STALL_EVENT {store} gap_secs={int(gap)} alerted={sent}")
     if sent:
         hb["stall_alerted_for"] = marker
+        hb["stall_alerted_at"] = datetime.fromtimestamp(now_ts, timezone.utc).isoformat()
         hb["last_stall_gap_secs"] = int(gap)
         state["_heartbeat"] = hb
     return sent

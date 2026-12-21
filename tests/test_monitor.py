@@ -1362,21 +1362,61 @@ class HeartbeatTests(unittest.TestCase):
         self.assertFalse(state["_heartbeat"]["last_round_ok"])
         self.assertEqual(state["_heartbeat"]["last_ok_at"], ok_at)
 
-    def test_stall_alert_once_per_gap(self):
+    def _stall_state(self, gap_minutes, alerted_hours_ago=None):
         from datetime import datetime, timedelta, timezone
-        old = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
-        state = {"_heartbeat": {"last_ok_at": old}}
+        last_ok = datetime(2026, 12, 21, 15, 56, 9, tzinfo=timezone.utc)  # 23:56 Taipei
+        hb = {"last_ok_at": last_ok.isoformat()}
+        now_ts = (last_ok + timedelta(minutes=gap_minutes)).timestamp()
+        if alerted_hours_ago is not None:
+            hb["stall_alerted_at"] = datetime.fromtimestamp(
+                now_ts - alerted_hours_ago * 3600, timezone.utc).isoformat()
+        return {"_heartbeat": hb}, now_ts
+
+    def test_routine_github_delay_no_stall_alert(self):
+        # 36/46-minute gaps are routine Actions delay, not an outage.
+        for gap in (25, 36, 46, 89):
+            state, now_ts = self._stall_state(gap)
+            self.assertFalse(
+                core._maybe_stall_alert(state, "skylrk.com", "https://hook", None,
+                                        lambda *a: None, now_ts=now_ts),
+                f"{gap} min gap must not alert")
+
+    def test_stall_alert_once_per_gap_at_90_min(self):
+        state, now_ts = self._stall_state(90)
         sent = []
         orig = core.send_status_discord
         core.send_status_discord = lambda url, store, lines, title="": sent.append((title, lines)) or True
         try:
-            self.assertTrue(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None, lambda *a: None))
-            self.assertFalse(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None, lambda *a: None),
+            self.assertTrue(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None,
+                                                    lambda *a: None, now_ts=now_ts))
+            self.assertFalse(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None,
+                                                     lambda *a: None, now_ts=now_ts),
                              "same gap must not alert twice")
         finally:
             core.send_status_discord = orig
         self.assertEqual(sent[0][0], "監測停擺")
-        self.assertIn("25 分鐘", sent[0][1][0])
+        self.assertIn("90 分鐘", sent[0][1][0])
+        # Taipei human-readable time, no raw ISO UTC string.
+        self.assertIn("12/21 23:56 台北時間", sent[0][1][0])
+        self.assertNotIn("+00:00", " ".join(sent[0][1]))
+        self.assertNotIn("可能漏掉", " ".join(sent[0][1]))
+        self.assertIn("備援層", sent[0][1][1])
+        self.assertTrue(state["_heartbeat"]["stall_alerted_at"])
+
+    def test_stall_alert_cooldown(self):
+        orig = core.send_status_discord
+        core.send_status_discord = lambda url, store, lines, title="": True
+        try:
+            state, now_ts = self._stall_state(120, alerted_hours_ago=1)
+            self.assertFalse(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None,
+                                                     lambda *a: None, now_ts=now_ts),
+                             "within 6h cooldown must not re-alert")
+            state, now_ts = self._stall_state(120, alerted_hours_ago=7)
+            self.assertTrue(core._maybe_stall_alert(state, "skylrk.com", "https://hook", None,
+                                                    lambda *a: None, now_ts=now_ts),
+                            "after cooldown a new long gap alerts again")
+        finally:
+            core.send_status_discord = orig
 
     def test_no_stall_alert_when_fresh_or_unknown(self):
         from datetime import datetime, timezone
