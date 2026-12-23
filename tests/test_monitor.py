@@ -1445,3 +1445,79 @@ class HeartbeatTests(unittest.TestCase):
         agg = core.aggregate_heartbeat({"_stores": {"a": {"_heartbeat": {"last_ok_at": old}}}})
         self.assertTrue(agg["stalled"])
         self.assertGreaterEqual(agg["age_secs"], 1790)
+
+
+class NotifyFilterTests(unittest.TestCase):
+    def _payload(self, **kw):
+        p = {"kind": "restock", "store": "skylrk.com", "handle": "hoodie-2",
+             "title": "HOODIE - SUPER BLUE", "label": "SUPER BLUE / M",
+             "price": 14000, "variant_id": 1, "quantity": 1}
+        p.update(kw)
+        return p
+
+    def test_precursor_default_off_restock_new_on(self):
+        f = core.clean_notify_filter({})
+        self.assertTrue(core.notify_filter_allows(self._payload(), f))
+        self.assertTrue(core.notify_filter_allows(
+            self._payload(kind="new", label=None, labels=["M"]), f))
+        self.assertFalse(core.notify_filter_allows(
+            self._payload(kind="upcoming", label=None, price=None), f),
+            "precursor defaults off (2026-12-23 user choice)")
+
+    def test_event_type_off_and_other_store_unaffected(self):
+        f = core.clean_notify_filter({"event_types": {"restock": False}})
+        self.assertFalse(core.notify_filter_allows(self._payload(), f))
+        self.assertFalse(core.notify_filter_allows(self._payload(kind="price"), f),
+                         "price alerts ride the restock toggle")
+        self.assertTrue(core.notify_filter_allows(
+            self._payload(store="other.com"), f), "filter is SKYLRK-only")
+        self.assertTrue(core.notify_filter_allows(self._payload(), None),
+                        "no filter file = alert all (desktop installs)")
+
+    def test_product_only_exclude_keywords(self):
+        only = core.clean_notify_filter(
+            {"products": {"mode": "only", "keywords": ["earbuds"]}})
+        self.assertFalse(core.notify_filter_allows(self._payload(), only))
+        self.assertTrue(core.notify_filter_allows(self._payload(
+            handle="in-ear-wired-earbuds", title="LED EARBUDS", label="PAPER"), only))
+        excl = core.clean_notify_filter(
+            {"products": {"mode": "exclude", "keywords": ["HOODIE"]}})
+        self.assertFalse(core.notify_filter_allows(self._payload(), excl))
+
+    def test_sizes_and_price_cap(self):
+        f = core.clean_notify_filter({"sizes": ["L", "XL"], "max_price_usd": 100})
+        self.assertFalse(core.notify_filter_allows(self._payload(), f),
+                         "M not in sizes and $140 over cap")
+        self.assertTrue(core.notify_filter_allows(
+            self._payload(label="SUPER BLUE / Large", price=9000), f),
+            "size alias Large=L, price under cap")
+        self.assertTrue(core.notify_filter_allows(
+            self._payload(kind="new", label=None, labels=["S", "L"], price=9000), f),
+            "new product matches via any available variant label")
+
+    def test_filtered_alert_not_queued_but_state_updates(self):
+        orig = (core.fetch_product_json, core.fetch_catalog,
+                core._send_payload, core.send_status_discord, core.NOTIFY_FILTER_PATH)
+        sent = []
+        product = {"title": "HOODIE", "handle": "hoodie-2", "variants": [
+            {"id": 1, "title": "M", "price": 14000, "available": False}]}
+        core.fetch_product_json = lambda store, handle, **k: product
+        core.fetch_catalog = lambda store, **k: []
+        core._send_payload = lambda hook, p: sent.append(p) or True
+        core.send_status_discord = lambda *a, **k: True
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                fp = Path(d) / "notify_filter.json"
+                fp.write_text(json.dumps({"event_types": {"restock": False}}))
+                core.NOTIFY_FILTER_PATH = fp
+                cfg = {"store": "skylrk.com",
+                       "targets": [{"handle": "hoodie-2", "variants": []}]}
+                state = core.check_once(cfg, {}, HOOK, log=lambda *a: None)
+                product["variants"][0]["available"] = True
+                state = core.check_once(cfg, state, HOOK, log=lambda *a: None)
+                self.assertEqual(sent, [], "filtered restock is not pushed")
+                self.assertTrue(state["hoodie-2:1"]["available"],
+                                "state still updates under the filter")
+        finally:
+            (core.fetch_product_json, core.fetch_catalog, core._send_payload,
+             core.send_status_discord, core.NOTIFY_FILTER_PATH) = orig

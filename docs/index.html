@@ -152,6 +152,12 @@
   .sheet .foot { display:flex; gap:8px; padding:12px 18px 16px; border-top:1px solid #eef2f8; }
   .sheet button.btn { cursor:pointer; font-family:inherit; }
 
+  .nf-grid { display:flex; flex-wrap:wrap; gap:8px; margin:6px 0; }
+  .nf-grid label { display:flex; align-items:center; gap:6px; font-size:14px; color:#14202e; margin:0;
+    background:#fff; border:1px solid #d7e2f5; border-radius:999px; padding:8px 12px; cursor:pointer; }
+  .nf-grid input { width:auto; margin:0; }
+  .sheet select { width:100%; padding:9px 11px; border:1px solid #d7e2f5; border-radius:10px; font-size:16px; background:#fff; color:#14202e; }
+
   @media (max-width:420px) { }
   </style>
 </head>
@@ -167,6 +173,7 @@
   <button class="chip" id="calBtn" aria-pressed="false">發售日曆</button>
   <button class="chip" id="refresh">重新整理</button>
   <button class="chip" id="openSet" aria-haspopup="dialog">⚙ 結帳設定</button>
+  <button class="chip" id="openNotify" aria-haspopup="dialog">🔔 推播篩選</button>
 </div>
 <dialog class="sheet" id="setDlg" aria-labelledby="setTitle">
   <form method="dialog" id="setForm">
@@ -216,6 +223,60 @@
     <div class="foot">
       <button type="button" class="btn" id="clearBtn">清除資料</button>
       <button type="button" class="btn buy" id="saveBtn">儲存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="notifyDlg" aria-labelledby="notifyTitle">
+  <form method="dialog" id="notifyForm">
+    <div class="top"><h2 id="notifyTitle">推播篩選</h2><button class="x" value="cancel" aria-label="關閉">✕</button></div>
+    <div class="body">
+      <div class="sec">
+        <h3>事件類型</h3>
+        <p class="hint">目前生效值從監測端讀取；預設補貨＋上新開、即將上新前兆關。</p>
+        <div class="nf-grid">
+          <label><input type="checkbox" id="nfRestock"> 補貨</label>
+          <label><input type="checkbox" id="nfNew"> 上新</label>
+          <label><input type="checkbox" id="nfPrecursor"> 即將上新前兆</label>
+        </div>
+      </div>
+      <div class="sec">
+        <h3>商品</h3>
+        <label for="nfMode">模式</label>
+        <select id="nfMode">
+          <option value="all">全部商品</option>
+          <option value="only">只推這些</option>
+          <option value="exclude">排除這些</option>
+        </select>
+        <label for="nfKeywords">關鍵字（逗號分隔，比對商品名／handle／款式）</label>
+        <input id="nfKeywords" placeholder="例：earbuds, hoodie" autocomplete="off" autocapitalize="none">
+      </div>
+      <div class="sec">
+        <h3>尺寸／款式</h3>
+        <p class="hint">不勾＝全部尺寸；勾了只推符合的尺寸。</p>
+        <div class="nf-grid" id="nfSizes">
+          <label><input type="checkbox" value="XS"> XS</label>
+          <label><input type="checkbox" value="S"> S</label>
+          <label><input type="checkbox" value="M"> M</label>
+          <label><input type="checkbox" value="L"> L</label>
+          <label><input type="checkbox" value="XL"> XL</label>
+          <label><input type="checkbox" value="XXL"> XXL</label>
+        </div>
+        <label for="nfSizeCustom">自訂尺寸／款式（逗號分隔）</label>
+        <input id="nfSizeCustom" placeholder="例：PAPER, LAKE" autocomplete="off">
+      </div>
+      <div class="sec">
+        <h3>價格上限（USD）</h3>
+        <p class="hint">留空＝不限；超過上限不推。</p>
+        <input id="nfMaxPrice" type="number" min="0" step="1" inputmode="decimal" placeholder="例：100">
+        <p class="hint" id="nfPreview" role="status"></p>
+        <p class="hint"><b>網頁改完不會直接生效</b>：按「複製篩選設定」貼給大拇哥同步到監測端（GitHub 機器人＋快速通道＋備援）才生效。監測本身照常記錄，只影響 Discord 推播。</p>
+        <div class="msg" id="nfMsg" role="status"></div>
+      </div>
+    </div>
+    <div class="foot">
+      <button type="button" class="btn" id="nfReset">還原生效值</button>
+      <button type="button" class="btn buy" id="nfCopy">複製篩選設定</button>
     </div>
   </form>
 </dialog>
@@ -1430,6 +1491,103 @@ document.getElementById("liveBtn").addEventListener("click", async () => {
     say(`❌ 這個瀏覽器不能直接向商店查庫存（${e.message || e}）。網頁版就維持 GitHub 監測的資料（約 1～2 小時更新），即時功能請用桌面程式。請截圖這段給我。`, true);
   }
 });
+
+// ----- 推播篩選（notify_filter.json 為監測端真相來源；網頁只編輯草稿）-----
+const NOTIFY_KEY = "mnbot.notifyfilter.v1";
+const NOTIFY_DEFAULT = { event_types: { restock: true, new_product: true, precursor: false },
+  products: { mode: "all", keywords: [] }, sizes: [], max_price_usd: null };
+let liveNotifyFilter = structuredClone(NOTIFY_DEFAULT);
+function cleanNotifyFilter(raw) {
+  const d = structuredClone(NOTIFY_DEFAULT);
+  if (!raw || typeof raw !== "object") return d;
+  const et = raw.event_types || {}, prod = raw.products || {};
+  for (const k of Object.keys(d.event_types)) if (k in et) d.event_types[k] = !!et[k];
+  if (["all", "only", "exclude"].includes(prod.mode)) d.products.mode = prod.mode;
+  const list = v => [...new Set((Array.isArray(v) ? v : String(v || "").split(/[,，\n]/))
+    .map(x => String(x).trim()).filter(Boolean))];
+  d.products.keywords = list(prod.keywords);
+  d.sizes = list(raw.sizes);
+  const mp = raw.max_price_usd == null || raw.max_price_usd === "" ? null : Number(raw.max_price_usd);
+  d.max_price_usd = mp > 0 ? mp : null;
+  return d;
+}
+async function fetchLiveNotifyFilter() {
+  try { liveNotifyFilter = cleanNotifyFilter(await getJSON(RAW + "notify_filter.json")); }
+  catch { /* keep defaults; the dialog says values come from the monitor side */ }
+  return liveNotifyFilter;
+}
+function draftNotifyFilter() {
+  try {
+    const raw = localStorage.getItem(NOTIFY_KEY);
+    return raw ? cleanNotifyFilter(JSON.parse(raw)) : structuredClone(liveNotifyFilter);
+  } catch { return structuredClone(liveNotifyFilter); }
+}
+const NF_SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+function fillNotifyForm(f) {
+  document.getElementById("nfRestock").checked = f.event_types.restock;
+  document.getElementById("nfNew").checked = f.event_types.new_product;
+  document.getElementById("nfPrecursor").checked = f.event_types.precursor;
+  document.getElementById("nfMode").value = f.products.mode;
+  document.getElementById("nfKeywords").value = f.products.keywords.join(", ");
+  for (const box of document.querySelectorAll("#nfSizes input"))
+    box.checked = f.sizes.some(x => x.toUpperCase() === box.value);
+  document.getElementById("nfSizeCustom").value =
+    f.sizes.filter(x => !NF_SIZES.includes(x.toUpperCase())).join(", ");
+  document.getElementById("nfMaxPrice").value = f.max_price_usd ?? "";
+  updateNotifyPreview();
+}
+function readNotifyForm() {
+  const sizes = [...document.querySelectorAll("#nfSizes input:checked")].map(x => x.value)
+    .concat(document.getElementById("nfSizeCustom").value.split(/[,，\n]/).map(x => x.trim()).filter(Boolean));
+  return cleanNotifyFilter({
+    event_types: { restock: document.getElementById("nfRestock").checked,
+      new_product: document.getElementById("nfNew").checked,
+      precursor: document.getElementById("nfPrecursor").checked },
+    products: { mode: document.getElementById("nfMode").value,
+      keywords: document.getElementById("nfKeywords").value },
+    sizes, max_price_usd: document.getElementById("nfMaxPrice").value });
+}
+function notifyCardMatches(c, f) {
+  if (!f.event_types.restock) return false;
+  const hay = (c.title + " " + c.handle).toLowerCase();
+  const kws = f.products.keywords.map(x => x.toLowerCase());
+  if (kws.length && f.products.mode === "only" && !kws.some(k => hay.includes(k))) return false;
+  if (kws.length && f.products.mode === "exclude" && kws.some(k => hay.includes(k))) return false;
+  return c.rows.some(r => r.available
+    && (!f.sizes.length || f.sizes.some(w => r.label.split("/").some(p => sizeKey(p) === sizeKey(w))))
+    && (f.max_price_usd == null || (r.price > 0 && r.price / 100 <= f.max_price_usd)));
+}
+function updateNotifyPreview() {
+  const f = readNotifyForm();
+  try { localStorage.setItem(NOTIFY_KEY, JSON.stringify(f)); } catch {}
+  const cards = (lastData || []).filter(c => c.inCount > 0 && !c.ext);
+  const n = cards.filter(c => notifyCardMatches(c, f)).length;
+  document.getElementById("nfPreview").textContent =
+    `預覽：目前有貨 ${cards.length} 件商品中，符合這組條件 ${n} 件（以補貨事件估算）。`;
+}
+const notifyDlg = document.getElementById("notifyDlg");
+document.getElementById("openNotify").addEventListener("click", async () => {
+  await fetchLiveNotifyFilter();
+  fillNotifyForm(draftNotifyFilter());
+  document.getElementById("nfMsg").textContent = "";
+  if (notifyDlg.showModal) notifyDlg.showModal(); else notifyDlg.setAttribute("open", "");
+});
+document.getElementById("notifyForm").addEventListener("input", updateNotifyPreview);
+document.getElementById("notifyForm").addEventListener("change", updateNotifyPreview);
+document.getElementById("nfReset").addEventListener("click", () => {
+  try { localStorage.removeItem(NOTIFY_KEY); } catch {}
+  fillNotifyForm(structuredClone(liveNotifyFilter));
+  document.getElementById("nfMsg").textContent = "已還原成目前生效值。";
+});
+document.getElementById("nfCopy").addEventListener("click", async () => {
+  const f = readNotifyForm();
+  const text = "大拇哥，同步 SKYLRK 推播篩選到監測端：\n" + JSON.stringify(f, null, 2);
+  try { await navigator.clipboard.writeText(text);
+    document.getElementById("nfMsg").textContent = "已複製，貼給大拇哥同步後生效。"; }
+  catch { prompt("複製下面整段，貼給大拇哥：", text); }
+});
+fetchLiveNotifyFilter();
+
 markSetChip();
 refreshBookmarklet();
 renderSites();

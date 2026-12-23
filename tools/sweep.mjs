@@ -282,6 +282,24 @@ for (const width of WIDTHS) {
       await page.keyboard.press('Escape'); await page.waitForTimeout(400);
       ok(await page.evaluate(() => !document.getElementById('setDlg').open), `${tag} 設定對話框 Esc 關閉`);
     }
+    // 推播篩選對話框：開、預設值（補貨/上新開、前兆關）、預覽、Esc 關
+    if (await click('#openNotify', '推播篩選')) {
+      await page.waitForTimeout(600);
+      ok(await page.evaluate(() => document.getElementById('notifyDlg').open), `${tag} 推播篩選對話框開啟`);
+      const nf = await page.evaluate(() => ({
+        restock: document.getElementById('nfRestock').checked,
+        newp: document.getElementById('nfNew').checked,
+        precursor: document.getElementById('nfPrecursor').checked,
+        preview: document.getElementById('nfPreview').textContent.trim(),
+      }));
+      ok(nf.restock && nf.newp && !nf.precursor, `${tag} 推播篩選預設補貨/上新開、前兆關`, JSON.stringify(nf));
+      ok(nf.preview.includes('符合這組條件'), `${tag} 推播篩選預覽`, nf.preview);
+      const nfLay = await page.evaluate(layoutProbe);
+      ok(nfLay.overflow.length === 0, `${tag} 推播篩選對話框無溢出`, nfLay.overflow.join(' ;; '));
+      await shot(page, `index-${width}-notify-filter`);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(400);
+      ok(await page.evaluate(() => !document.getElementById('notifyDlg').open), `${tag} 推播篩選 Esc 關閉`);
+    }
     // 重新整理
     await click('#refresh', '重新整理');
     await page.waitForFunction(() => document.querySelectorAll('#list .card').length > 0, null, { timeout: 15000 }).catch(() => {});

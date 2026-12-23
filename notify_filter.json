@@ -1,0 +1,13 @@
+{
+  "event_types": {
+    "restock": true,
+    "new_product": true,
+    "precursor": false
+  },
+  "products": {
+    "mode": "all",
+    "keywords": []
+  },
+  "sizes": [],
+  "max_price_usd": null
+}

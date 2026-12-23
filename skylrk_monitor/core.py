@@ -150,6 +150,108 @@ def sanitize_quantity(value):
         return 1
 
 
+# ---------- SKYLRK push-notification filter (notify_filter.json) ----------
+# Repo-root notify_filter.json is the source of truth for which SKYLRK
+# alerts get pushed (Discord/Telegram). Filtering only suppresses the
+# push; monitoring state still updates, so a later flip that matches
+# still alerts. Only skylrk.com is filtered: other stores, and desktop
+# installs without the file, keep alerting everything.
+NOTIFY_FILTER_PATH = DATA_DIR / "notify_filter.json"
+NOTIFY_FILTER_DEFAULT = {
+    "event_types": {"restock": True, "new_product": True, "precursor": False},
+    "products": {"mode": "all", "keywords": []},
+    "sizes": [],
+    "max_price_usd": None,
+}
+# payload kind -> filter event type; price alerts ride the restock toggle
+_NOTIFY_KIND = {"restock": "restock", "price": "restock",
+                "new": "new_product", "upcoming": "precursor"}
+
+
+def _clean_str_list(v):
+    if isinstance(v, str):
+        v = re.split(r"[,，\n]", v)
+    return [str(x).strip() for x in (v or []) if str(x).strip()]
+
+
+def clean_notify_filter(raw):
+    """Any notify_filter.json shape -> clean dict (initial defaults)."""
+    raw = raw if isinstance(raw, dict) else {}
+    et = raw.get("event_types") if isinstance(raw.get("event_types"), dict) else {}
+    prod = raw.get("products") if isinstance(raw.get("products"), dict) else {}
+    mode = str(prod.get("mode") or "all").strip().lower()
+    if mode not in ("all", "only", "exclude"):
+        mode = "all"
+    try:
+        max_price = float(raw["max_price_usd"]) if raw.get("max_price_usd") is not None else None
+        if max_price is not None and max_price <= 0:
+            max_price = None
+    except (TypeError, ValueError):
+        max_price = None
+    return {
+        "event_types": {k: bool(et.get(k, d))
+                        for k, d in NOTIFY_FILTER_DEFAULT["event_types"].items()},
+        "products": {"mode": mode, "keywords": _clean_str_list(prod.get("keywords"))},
+        "sizes": _clean_str_list(raw.get("sizes")),
+        "max_price_usd": max_price,
+    }
+
+
+def load_notify_filter(path=None):
+    """Clean filter dict, or None when the file is absent (alert all)."""
+    p = Path(path) if path else NOTIFY_FILTER_PATH
+    if not p.exists():
+        return None
+    return clean_notify_filter(load_json(p, {}))
+
+
+def _size_match(want, label):
+    """Whole-option size match with aliases, mirroring the dashboard."""
+    alias = {"2xs": "xxs", "xx-small": "xxs", "x-small": "xs", "small": "s",
+             "medium": "m", "large": "l", "x-large": "xl", "2xl": "xxl",
+             "xx-large": "xxl", "3xl": "xxxl", "one size": "os", "o/s": "os"}
+    def key(x):
+        t = re.sub(r"\s+", " ", str(x or "").strip().lower())
+        return alias.get(t, t)
+    w = key(want)
+    parts = [key(x) for x in re.split(r"[/|]", str(label or ""))]
+    return w in parts or w == key(label)
+
+
+def notify_filter_allows(payload, filt):
+    """True if this alert payload may be pushed under filt (None = all)."""
+    if not filt or not isinstance(payload, dict):
+        return True
+    store = str(payload.get("store") or "").lower().removeprefix("www.")
+    if store != "skylrk.com":
+        return True
+    kind = _NOTIFY_KIND.get(payload.get("kind"))
+    if kind is None:  # page/intel/status alerts are not product pushes
+        return True
+    if not filt["event_types"].get(kind, True):
+        return False
+    hay = " ".join(str(payload.get(k) or "") for k in ("title", "handle", "label")).lower()
+    keywords = [k.lower() for k in filt["products"]["keywords"]]
+    if keywords and filt["products"]["mode"] == "only":
+        if not any(k in hay for k in keywords):
+            return False
+    elif keywords and filt["products"]["mode"] == "exclude":
+        if any(k in hay for k in keywords):
+            return False
+    sizes = filt["sizes"]
+    if sizes:
+        labels = [payload.get("label")] + list(payload.get("labels") or [])
+        labels = [x for x in labels if x]
+        # Unknown size (e.g. precursor) cannot be ruled out; let it pass.
+        if labels and not any(_size_match(w, lab) for w in sizes for lab in labels):
+            return False
+    max_price = filt["max_price_usd"]
+    price = payload.get("price")
+    if max_price is not None and isinstance(price, (int, float)) and price / 100 > max_price:
+        return False
+    return True
+
+
 # ---------- multi-store config ----------
 #
 # config.json (v2):
@@ -957,6 +1059,7 @@ def _new_product_payload(store, product, currency=""):
         "title": product.get("title") or "Product",
         "price": catalog_price_cents(product), "currency": currency,
         "avail": len(avail), "total": len(variants),
+        "labels": [v.get("title") for v in avail if v.get("title")],
         "first_vid": avail[0].get("id") if avail else None,
         "image": product_image(product), "attempts": 0, "next_retry": 0, "queued_at": time.time(),
     }
@@ -1236,7 +1339,11 @@ def _channels(webhook_url, telegram):
     return out
 
 
-def _queue_alert(state, payload, webhook_url, telegram):
+def _queue_alert(state, payload, webhook_url, telegram, log=None):
+    if not notify_filter_allows(payload, load_notify_filter()):
+        if log:
+            log(f"    -> notify filter: skipped {payload.get('kind')} {payload.get('handle')}")
+        return
     chans = _channels(webhook_url, telegram)
     if chans:
         payload["channels"] = chans
@@ -1258,6 +1365,16 @@ def _flush_pending(state, webhook_url, log, telegram=None):
     pending = state.get("_pending") or []
     if not pending:
         return
+    filt = load_notify_filter()
+    if filt:
+        kept = [p for p in pending if not isinstance(p, dict)
+                or notify_filter_allows(p, filt)]
+        if len(kept) != len(pending):
+            log(f"    -> notify filter: dropped {len(pending) - len(kept)} queued alert(s)")
+            pending = kept
+            state["_pending"] = pending
+            if not pending:
+                return
     now_ts = time.time()
     remaining = []
     for p in pending:
@@ -1551,7 +1668,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                     avail = [v for v in product.get("variants", []) if v.get("available")]
                     first_vid = avail[0].get("id") if avail else "-"
                     log(f"NEW_EVENT {store} {h} {first_vid} {product.get('title')}")
-                    _queue_alert(state, _new_product_payload(store, product, currency), webhook_url, telegram)
+                    _queue_alert(state, _new_product_payload(store, product, currency), webhook_url, telegram, log=log)
                     _event("new", handle=h, title=product.get("title"),
                            price=catalog_price_cents(product), currency=currency)
                     if h not in auto:
@@ -1609,7 +1726,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                     if alert_upcoming:
                         _queue_alert(state, _upcoming_payload(
                             store, title, h, f"https://{store}/collections/{h}", reason),
-                            webhook_url, telegram)
+                            webhook_url, telegram, log=log)
                 # Prune vanished collections so a removed-then-recreated
                 # one alerts again instead of being remembered forever.
                 state["_known_collections"] = sorted(set(col_handles))
@@ -1630,7 +1747,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                         _queue_alert(state, _upcoming_payload(
                             store, h, h, f"https://{store}/products/{h}",
                             "商品已出現在 sitemap、但還沒進商店目錄，通常是即將上架"),
-                            webhook_url, telegram)
+                            webhook_url, telegram, log=log)
                     alerted.add(h)
                 # Once in the catalog the 上新 flow takes over; forget the
                 # precursor so a later delist/relist cycle can alert again.
@@ -1717,7 +1834,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                 log(f"    -> 補貨! {product.get('title')} / {label}")
                 log(f"RESTOCK_EVENT {store} {handle} {variant.get('id')} {qty} {product.get('title')} / {label}")
                 _queue_alert(state, _restock_payload(store, product, variant, currency, label, qty),
-                             webhook_url, telegram)
+                             webhook_url, telegram, log=log)
                 _event("restock", handle=handle, variant_id=variant.get("id"), title=product.get("title"),
                        label=label, price=variant.get("price"), currency=currency)
             old_price = prev.get("price") if isinstance(prev, dict) else None
@@ -1730,7 +1847,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                     log(f"    -> 價格變動! {product.get('title')} / {label}: {fmt_price(old_price)} -> {fmt_price(new_price)}")
                     log(f"PRICE_EVENT {store} {handle} {variant.get('id')} {old_price} {new_price} {product.get('title')} / {label}")
                     _queue_alert(state, _price_payload(store, product, variant, old_price, currency, label, qty),
-                                 webhook_url, telegram)
+                                 webhook_url, telegram, log=log)
             state[key] = {"available": available, "price": variant.get("price"),
                           "title": variant.get("title") or label, "checked_at": now}
             product_url = f"https://{store}/products/{handle}?variant={variant.get('id')}"
@@ -1774,7 +1891,7 @@ def check_once(config, state, webhook_url, log=print, telegram=None, event_log=N
                 v = avail[0]
                 log(f"    -> 下架商品直連可買（unlisted）! {product.get('title')} / {v.get('title')}")
                 log(f"RESTOCK_EVENT {store} {h} {v.get('id')} 1 {product.get('title')} / {v.get('title')}")
-                _queue_alert(state, _restock_payload(store, product, v, currency), webhook_url, telegram)
+                _queue_alert(state, _restock_payload(store, product, v, currency), webhook_url, telegram, log=log)
                 _event("restock", handle=h, variant_id=v.get("id"), title=product.get("title"),
                        label=v.get("title"), price=v.get("price"), currency=currency, unlisted=True)
                 unlisted.remove(h)
