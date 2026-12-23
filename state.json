@@ -36,211 +36,211 @@
         "available": false,
         "price": 2500,
         "title": "PAPER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "in-ear-wired-earbuds-1:46444588302515": {
         "available": false,
         "price": 2500,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "in-ear-wired-earbuds-2:46444593348787": {
         "available": false,
         "price": 2500,
         "title": "PASTEL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "in-ear-wired-earbuds-3:46444595806387": {
         "available": false,
         "price": 2500,
         "title": "LAKE",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773006515": {
         "available": false,
         "price": 14000,
         "title": "SUPER BLUE / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773039283": {
         "available": false,
         "price": 14000,
         "title": "SUPER BLUE / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773072051": {
         "available": false,
         "price": 14000,
         "title": "SUPER BLUE / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773104819": {
         "available": false,
         "price": 14000,
         "title": "SUPER BLUE / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773137587": {
         "available": false,
         "price": 14000,
         "title": "SUPER BLUE / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie-2:46230773170355": {
-        "available": false,
+        "available": true,
         "price": 14000,
         "title": "SUPER BLUE / XXL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250970644659": {
         "available": true,
         "price": 4500,
         "title": "MULTI / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250973757619": {
         "available": true,
         "price": 4500,
         "title": "MULTI / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250973790387": {
         "available": true,
         "price": 4500,
         "title": "MULTI / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250973823155": {
         "available": true,
         "price": 4500,
         "title": "MULTI / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250973855923": {
         "available": true,
         "price": 4500,
         "title": "MULTI / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxer-brief-3-pack-3:46250973888691": {
         "available": false,
         "price": 4500,
         "title": "MULTI / XXL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo:45671033372851": {
         "available": false,
         "price": 9900,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-spa:46444583846067": {
         "available": false,
         "price": 9900,
         "title": "SPA",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-puff:46444584304819": {
         "available": false,
         "price": 9900,
         "title": "PUFF",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-factory:46444585615539": {
         "available": false,
         "price": 9900,
         "title": "FACTORY",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-m-powder:46563323347123": {
         "available": false,
         "price": 19900,
         "title": "POWDER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-m-jet:46563323314355": {
         "available": false,
         "price": 19900,
         "title": "JET",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "domo-m-frog:46444675072179": {
         "available": false,
         "price": 19900,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "juice-i:45447734132915": {
         "available": false,
         "price": 6000,
         "title": "SUPER BLUE",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "juice-i:45447734165683": {
         "available": false,
         "price": 6000,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "juice-i:45447734198451": {
         "available": false,
         "price": 6000,
         "title": "POWDER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "juice-i:46565528535219": {
         "available": false,
         "price": 6000,
         "title": "FACTORY",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "usb-c-charging-cable:46563323412659": {
         "available": false,
         "price": 2000,
         "title": "FACTORY",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "usb-c-charging-cable:46563323445427": {
         "available": false,
         "price": 2000,
         "title": "SUPER BLUE",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "usb-c-charging-cable:46563323478195": {
         "available": false,
         "price": 2000,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "usb-c-charging-cable:46563323510963": {
         "available": false,
         "price": 2000,
         "title": "POWDER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "lightning-charging-cable:46563323543731": {
         "available": false,
         "price": 2000,
         "title": "FACTORY",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "lightning-charging-cable:46563323576499": {
         "available": false,
         "price": 2000,
         "title": "SUPER BLUE",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "lightning-charging-cable:46563323609267": {
         "available": false,
         "price": 2000,
         "title": "FROG",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "lightning-charging-cable:46563323642035": {
         "available": false,
         "price": 2000,
         "title": "POWDER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "_auto_handles": [
         "domo-powder",
@@ -308,9 +308,9 @@
         "rate_limit_streak": 0,
         "failures": 0,
         "attempts": 23,
-        "last_ok": "2026-12-23T14:24:32.877262+00:00"
+        "last_ok": "2026-12-23T15:13:23.783975+00:00"
       },
-      "_last_check": 1798035872.9,
+      "_last_check": 1798038803.8,
       "_ever_avail": [
         "boxer-brief-3-pack-3",
         "boxy-t-shirt-copy",
@@ -577,12 +577,10 @@
             [
               46230773170355,
               "SUPER BLUE / XXL",
-              false,
+              true,
               14000
             ]
-          ],
-          "soon": true,
-          "why": "tag"
+          ]
         },
         {
           "h": "reverse-sweats-4",
@@ -1181,13 +1179,13 @@
         "available": true,
         "price": 9900,
         "title": "POWDER",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "juice-i-2:45671099334835": {
         "available": true,
         "price": 6000,
         "title": "MELON",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "_known_collections": [
         "dec-22",
@@ -1199,7 +1197,7 @@
         "available": true,
         "price": 6000,
         "title": "CHALK",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "_unlisted": [],
       "_budget": {
@@ -1214,20 +1212,11 @@
       "_heartbeat": {
         "stall_alerted_for": "2026-12-21T15:56:09.278858+00:00",
         "last_stall_gap_secs": 2172,
-        "last_round_at": "2026-12-23T14:24:34.065559+00:00",
-        "last_round_secs": 1.2,
+        "last_round_at": "2026-12-23T15:13:25.304773+00:00",
+        "last_round_secs": 1.5,
         "last_round_ok": true,
-        "last_ok_at": "2026-12-23T14:24:34.065559+00:00",
+        "last_ok_at": "2026-12-23T15:13:25.304773+00:00",
         "rounds": [
-          {
-            "t": "2026-12-22T23:26:23.028831+00:00",
-            "ok": true,
-            "attempts": 20,
-            "failures": 0,
-            "rate_limited": false,
-            "secs": 1.8,
-            "events": 0
-          },
           {
             "t": "2026-12-22T23:57:17.905006+00:00",
             "ok": true,
@@ -1398,156 +1387,165 @@
             "rate_limited": false,
             "secs": 1.2,
             "events": 0
+          },
+          {
+            "t": "2026-12-23T15:13:25.304773+00:00",
+            "ok": true,
+            "attempts": 23,
+            "failures": 0,
+            "rate_limited": false,
+            "secs": 1.5,
+            "events": 1
           }
         ],
-        "last_notify_at": "2026-12-23T02:26:33.798471+00:00",
-        "last_notify_delay_secs": 1.7,
-        "last_notify_kind": "new",
-        "last_event_at": "2026-12-23T02:26:33.798507+00:00"
+        "last_notify_at": "2026-12-23T15:13:25.304731+00:00",
+        "last_notify_delay_secs": 0.3,
+        "last_notify_kind": "restock",
+        "last_event_at": "2026-12-23T15:13:25.304773+00:00"
       },
       "boxy-t-shirt-copy:45670960038067": {
         "available": false,
         "price": 9000,
         "title": "PAPER / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45670960070835": {
         "available": false,
         "price": 9000,
         "title": "PAPER / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45670960103603": {
         "available": false,
         "price": 9000,
         "title": "PAPER / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45670960136371": {
         "available": false,
         "price": 9000,
         "title": "PAPER / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45670960169139": {
         "available": false,
         "price": 9000,
         "title": "PAPER / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45670960201907": {
         "available": false,
         "price": 9000,
         "title": "PAPER / XXL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139362483": {
         "available": true,
         "price": 9000,
         "title": "JET / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139395251": {
         "available": true,
         "price": 9000,
         "title": "JET / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139428019": {
         "available": true,
         "price": 9000,
         "title": "JET / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139460787": {
         "available": true,
         "price": 9000,
         "title": "JET / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139493555": {
         "available": true,
         "price": 9000,
         "title": "JET / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "boxy-t-shirt-copy:45696139526323": {
         "available": true,
         "price": 9000,
         "title": "JET / XXL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209134259": {
         "available": true,
         "price": 24000,
         "title": "DOTS / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209167027": {
         "available": false,
         "price": 24000,
         "title": "DOTS / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209199795": {
         "available": false,
         "price": 24000,
         "title": "DOTS / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209232563": {
         "available": false,
         "price": 24000,
         "title": "DOTS / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209265331": {
         "available": false,
         "price": 24000,
         "title": "DOTS / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "reverse-no-zip-dots:45827209298099": {
         "available": false,
         "price": 24000,
         "title": "DOTS / XXL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948606124211": {
         "available": true,
         "price": 14000,
         "title": "CAVE / XS",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948606091443": {
         "available": false,
         "price": 14000,
         "title": "CAVE / S",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948606058675": {
         "available": true,
         "price": 14000,
         "title": "CAVE / M",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948606025907": {
         "available": true,
         "price": 14000,
         "title": "CAVE / L",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948605993139": {
         "available": true,
         "price": 14000,
         "title": "CAVE / XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       },
       "hoodie:44948605960371": {
         "available": false,
         "price": 14000,
         "title": "CAVE / 2XL",
-        "checked_at": "2026-12-23T14:24:32.877262+00:00"
+        "checked_at": "2026-12-23T15:13:23.783975+00:00"
       }
     }
   },
@@ -1586,18 +1584,18 @@
     }
   },
   "_intel": {
-    "checked_ts": 1798035874.1,
+    "checked_ts": 1798038805.3,
     "feeds": {
       "https://hypebeast.com/feed": {
-        "checked": "2026-12-23T14:24:34+00:00",
+        "checked": "2026-12-23T15:13:25+00:00",
         "count": 20
       },
       "https://sneakernews.com/feed/": {
-        "checked": "2026-12-23T14:24:34+00:00",
+        "checked": "2026-12-23T15:13:25+00:00",
         "count": 7
       },
       "https://www.highsnobiety.com/feed/": {
-        "checked": "2026-12-23T14:24:34+00:00",
+        "checked": "2026-12-23T15:13:25+00:00",
         "count": 5
       }
     },
@@ -1607,6 +1605,15 @@
       "https://www.highsnobiety.com/feed/"
     ],
     "items": [
+      {
+        "title": "Inside the Making of Versace’s FW26 Swiss Made Watches",
+        "link": "https://hypebeast.com/2026/12/new-inside-the-making-of-versaces-fw26-swiss-made-watches",
+        "published": "2026-12-23T14:38:32+00:00",
+        "summary": "Inside the Making of Versace’s FW26 Swiss Made WatchesFrom Milan to the Swiss workbench, a closer look at how the V-Square Petite, Tolomeo Chrono and V-Arcadis come together.Versace has never been known for restraint. The Medusa, the Greca and a deep fondness for gold are some of the most recognizab",
+        "source": "Hypebeast",
+        "seen": "2026-12-23T15:13:25+00:00",
+        "match": false
+      },
       {
         "title": "8 Drops You Don't Want to Miss This Week",
         "link": "https://hypebeast.com/2026/12/best-drops-december-week-4-palace-oakley-kith-sacai",
@@ -2697,15 +2704,6 @@
         "source": "Hypebeast",
         "seen": "2026-12-21T15:56:09+00:00",
         "match": false
-      },
-      {
-        "title": "2026 Was the Year Japanese Designers Took Over Menswear",
-        "link": "https://www.highsnobiety.com/p/japanese-designers-auralee-ssstein-interview/",
-        "published": "2026-12-21T14:43:00+00:00",
-        "summary": "From AURALEE to ssstein to Graphpaper, these are the Japanese brands doing the most exciting work right now.",
-        "source": "Highsnobiety",
-        "seen": "2026-12-21T15:13:45+00:00",
-        "match": false
       }
     ],
     "keywords": [
@@ -2721,7 +2719,7 @@
     ]
   },
   "_heartbeat": {
-    "last_ok_at": "2026-12-23T14:24:34.065559+00:00",
+    "last_ok_at": "2026-12-23T15:13:25.304773+00:00",
     "age_secs": 0,
     "stalled": false
   },
